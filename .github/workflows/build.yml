@@ -1,0 +1,76 @@
+# Builds RusTreeSize for Linux and Windows (portable ZIP + installer each).
+# On a tag vX.Y.Z the files are also published as a GitHub release.
+# Windows is cross-compiled with MinGW, so everything runs on Linux.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    # Debian bookworm: the Linux binaries need at least glibc 2.36
+    container: rust:1.94-bookworm
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            packages: zip
+          - os: windows
+            packages: gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis zip
+    env:
+      # read by packaging/version.sh
+      CI_COMMIT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install packaging tools
+        run: apt-get update && apt-get install -y --no-install-recommends ${{ matrix.packages }}
+      - name: Install Windows target
+        if: matrix.os == 'windows'
+        run: rustup target add x86_64-pc-windows-gnu
+      - uses: actions/cache@v6
+        with:
+          path: |
+            /usr/local/cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build packages
+        run: |
+          export CI_COMMIT_SHORT_SHA=$(echo "$GITHUB_SHA" | cut -c1-8)
+          sh packaging/build-${{ matrix.os }}.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # v1.0.0-rc1 becomes a pre-release
+          case "$TAG" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "RusTreeSize $TAG" --generate-notes $pre

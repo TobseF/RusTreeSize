@@ -7,7 +7,7 @@
 see what a change looks like: it is fast, repeatable, and never touches real drives or files.
 
 **Status: a local development aid.** The UI still changes a lot, so for now:
-- Do not add these tests to `.gitlab-ci.yml`.
+- Do not add these tests to the CI (`.github/workflows/`).
 - Do not commit the images; `gui/tests/snapshots/` is in `.gitignore`.
 
 ### Before/after comparison

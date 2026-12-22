@@ -37,18 +37,12 @@ clean them up. You can open the snapshot again later, even if the drive is not c
 
 All versions: [Releases][releases]
 
-> The first release is not published yet. The download links will work as soon as it is.
-
-<!--
-  TODO after the first release: replace host, GROUP and PROJECT_ID below, then remove the note above.
-  For every later release only the version changes (twice per link).
-  The paths match the package registry upload in .gitlab-ci.yml.
--->
-[releases]: https://gitlab.example.com/GROUP/rustreesize/-/releases
-[win-setup]: https://gitlab.example.com/api/v4/projects/PROJECT_ID/packages/generic/rustreesize/0.1.0/rustreesize-0.1.0-windows-x86_64-setup.exe
-[win-portable]: https://gitlab.example.com/api/v4/projects/PROJECT_ID/packages/generic/rustreesize/0.1.0/rustreesize-0.1.0-windows-x86_64-portable.zip
-[linux-deb]: https://gitlab.example.com/api/v4/projects/PROJECT_ID/packages/generic/rustreesize/0.1.0/rustreesize_0.1.0_amd64.deb
-[linux-portable]: https://gitlab.example.com/api/v4/projects/PROJECT_ID/packages/generic/rustreesize/0.1.0/rustreesize-0.1.0-linux-x86_64-portable.zip
+<!-- For every release: change the version here (twice per link). -->
+[releases]: https://github.com/TobseF/RusTreeSize/releases
+[win-setup]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize-0.1.0-windows-x86_64-setup.exe
+[win-portable]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize-0.1.0-windows-x86_64-portable.zip
+[linux-deb]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize_0.1.0_amd64.deb
+[linux-portable]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize-0.1.0-linux-x86_64-portable.zip
 
 ## Features
 
@@ -223,11 +217,13 @@ docker run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/tmp/target rustreesi
 ```
 
 ### CI and releases
-`.gitlab-ci.yml` builds all four files on every push; it needs only a Linux runner with the Docker executor.
-To publish a release:
+[`.github/workflows/build.yml`](.github/workflows/build.yml) builds all four files on every push to `main` and
+for pull requests; they are attached to the run as artifacts. To publish a release:
 
-1. Set the version in `Cargo.toml` **and** `gui/Cargo.toml`, run `cargo build` (updates `Cargo.lock`), commit.
-2. Push a matching tag, for example `git tag v0.2.0 && git push origin v0.2.0`.
+1. Set the version in `Cargo.toml` **and** `gui/Cargo.toml`, run `cargo build` (updates `Cargo.lock`).
+2. Change the version in the download links of this README.
+3. Commit and push, and wait until the build is green.
+4. Push a matching tag, for example `git tag v0.2.0 && git push origin v0.2.0`.
 
-The pipeline uploads the files to the project's package registry and creates the GitLab release with links
-to them. Do not create the release for that tag by hand beforehand, or the release job fails.
+The workflow then creates the GitHub release with all four files. The build fails if the tag does not match the
+version in `Cargo.toml`. Do not create the release for that tag by hand beforehand, or the last step fails.
