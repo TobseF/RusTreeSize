@@ -169,7 +169,7 @@ impl App {
         if let Some(p) = path.or_else(|| app.snapshots.first().cloned()) {
             app.load(p);
         } else {
-            app.error = Some(tr!("Kein Snapshot gefunden – oben „＋ Neuer Snapshot“ wählen.", "No snapshot found – choose “＋ New snapshot” above.").into());
+            app.error = Some(tr!("Kein Snapshot gefunden – oben „➕ Neuer Snapshot“ wählen.", "No snapshot found – choose “➕ New snapshot” above.").into());
         }
         app
     }
@@ -678,10 +678,10 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut nav: Option<i64> = None;
         ui.horizontal(|ui| {
-            if ui.add_enabled(!self.back.is_empty(), egui::Button::new("⏴")).on_hover_text(tr!("Zurück (Maustaste Zurück, Alt+←)", "Back (mouse back button, Alt+←)")).clicked() {
+            if ui.add_enabled(!self.back.is_empty(), egui::Button::new("⏴")).on_hover_text(tr!("Zurück (Maustaste Zurück, Alt+⬅)", "Back (mouse back button, Alt+⬅)")).clicked() {
                 self.go_back();
             }
-            if ui.add_enabled(!self.fwd.is_empty(), egui::Button::new("⏵")).on_hover_text(tr!("Vor (Maustaste Vor, Alt+→)", "Forward (mouse forward button, Alt+→)")).clicked() {
+            if ui.add_enabled(!self.fwd.is_empty(), egui::Button::new("⏵")).on_hover_text(tr!("Vor (Maustaste Vor, Alt+➡)", "Forward (mouse forward button, Alt+➡)")).clicked() {
                 self.go_fwd();
             }
             if ui.add_enabled(self.cur != 0, egui::Button::new("⏶")).on_hover_text(tr!("Eine Ebene hoch (Backspace)", "One level up (Backspace)")).clicked() {
@@ -715,7 +715,7 @@ impl App {
                 egui::ComboBox::from_id_salt("snap").selected_text(cur_name).width(250.0).show_ui(ui, |ui| {
                     for p in &self.snapshots {
                         let size = std::fs::metadata(p).map(|m| human(m.len())).unwrap_or_default();
-                        let icon = if archive::is_compressed(p) { "🗜 " } else { "" };
+                        let icon = if archive::is_compressed(p) { "🗄 " } else { "" };
                         let sel = cur_src.as_deref() == Some(p.as_path());
                         if ui.selectable_label(sel, format!("{icon}{}  ·  {size}", file_name(p))).on_hover_text(p.display().to_string()).clicked() {
                             pick = Some(p.clone());
@@ -739,7 +739,7 @@ impl App {
                 }
                 if let Some(src) = cur_src.as_ref().filter(|p| !archive::is_compressed(p)) {
                     let r = ui
-                        .add_enabled(!busy, egui::Button::new("🗜"))
+                        .add_enabled(!busy, egui::Button::new("🗄"))
                         .on_hover_text(tr!("Diesen Snapshot komprimieren (zstd)", "Compress this snapshot (zstd)"));
                     if r.clicked() {
                         self.compress_ask = Some((src.clone(), true));
@@ -757,7 +757,7 @@ impl App {
                 if upd.clicked() {
                     self.start_update();
                 }
-                if ui.add_enabled(!busy, egui::Button::new(tr!("＋ Neuer Snapshot", "＋ New snapshot"))).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(tr!("➕ Neuer Snapshot", "➕ New snapshot"))).clicked() {
                     self.newsnap.show_dialog(self.set.threads, &self.snapshots);
                 }
                 if let Some(p) = pick {
@@ -771,7 +771,7 @@ impl App {
             self.open(id);
         }
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.view, View::Tiles, tr!("▦ Kacheln", "▦ Tiles"));
+            ui.selectable_value(&mut self.view, View::Tiles, tr!("⊞ Kacheln", "⊞ Tiles"));
             ui.selectable_value(&mut self.view, View::Sunburst, "◎ Sunburst");
             ui.selectable_value(&mut self.view, View::Explorer, "🗀 Explorer");
             ui.selectable_value(&mut self.view, View::Search, tr!("🔍 Suche", "🔍 Search"));
@@ -969,7 +969,7 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(format!("{} ({})", db.display(), human(before)));
-                ui.label(format!("→ {}", zst.display()));
+                ui.label(format!("➡ {}", zst.display()));
                 ui.weak(tr!(
                     "zstd, Stufe 9: typisch ~1/6 der Größe, dauert einige Sekunden.",
                     "zstd, level 9: typically ~1/6 of the size, takes a few seconds."
@@ -1001,7 +1001,7 @@ impl App {
                 .map_err(|e| format!("{}: {e}", z2.display()))?;
             let (a, b, secs) = (human(before), human(after), t.elapsed().as_secs_f64());
             let pct = after as f64 * 100.0 / before.max(1) as f64;
-            Ok(trf!("Komprimiert: {a} → {b} ({pct:.0} %) in {secs:.1}s", "Compressed: {a} → {b} ({pct:.0} %) in {secs:.1}s"))
+            Ok(trf!("Komprimiert: {a} ➡ {b} ({pct:.0} %) in {secs:.1}s", "Compressed: {a} ➡ {b} ({pct:.0} %) in {secs:.1}s"))
         });
         let name = db.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
         self.job = Some(Job {
@@ -1118,7 +1118,7 @@ impl eframe::App for App {
                     ui.label(RichText::new(self.error.clone().unwrap_or_default()).size(16.0));
                     ui.add_space(12.0);
                     if self.job.is_none() {
-                        if ui.button(RichText::new(tr!("＋ Neuen Snapshot erstellen", "＋ Create new snapshot")).size(16.0)).clicked() {
+                        if ui.button(RichText::new(tr!("➕ Neuen Snapshot erstellen", "➕ Create new snapshot")).size(16.0)).clicked() {
                             self.newsnap.show_dialog(self.set.threads, &self.snapshots);
                         }
                         if !self.snapshots.is_empty() && ui.button(RichText::new(tr!("Neuesten Snapshot öffnen", "Open newest snapshot")).size(16.0)).clicked() {

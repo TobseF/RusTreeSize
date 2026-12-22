@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1013 256" role="img" aria-label="RusTreeSize">
+  <title>RusTreeSize</title>
+  <!-- for dark pages; title-light.svg is the same drawing in light colors -->
+  <rect x="8" y="8" width="997" height="240" rx="52" fill="#221f30"/>
+  <svg width="256" height="256" viewBox="0 0 256 256">
+<rect x="8" y="8" width="240" height="240" rx="52" fill="#221f30"/>
+  <g stroke="#221f30" stroke-width="6">
+    <rect x="36" y="36" width="104" height="184" rx="12" fill="#b24472"/>
+    <rect x="140" y="36" width="80" height="96" rx="12" fill="#8244b2"/>
+    <rect x="140" y="132" width="80" height="48" rx="10" fill="#4477b2"/>
+    <rect x="140" y="180" width="40" height="40" rx="8" fill="#44b27d"/>
+    <rect x="180" y="180" width="40" height="40" rx="8" fill="#b2b144"/>
+    <rect x="36" y="140" width="104" height="80" rx="12" fill="#d0708f"/>
+  </g>
+  </svg>
+  <!-- the lettering consists of paths only, no font needed -->
+  <g fill="none" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <path transform="translate(262 171)" stroke="#e4e0f0" d="M0 0V-86H25a23 23 0 0 1 0 46H0M24-40L48 0"/>
+    <path transform="translate(335 171)" stroke="#e4e0f0" d="M0-56V-22a22 22 0 0 0 44 0V-56M44-22V0"/>
+    <path transform="translate(404 171)" stroke="#e4e0f0" d="M37-47C33-53 27-56 19-56C8-56 1-50 1-42C1-33 9-31 19-28C30-25 38-22 38-14C38-5 30 0 19 0C10 0 3-3-1-10"/>
+    <path transform="translate(465 171)" stroke="#e0709a" d="M0-86H60M30-86V0"/>
+    <path transform="translate(536 171)" stroke="#b57be0" d="M0 0V-56M0-32C0-48 10-56 26-56"/>
+    <path transform="translate(581 171)" stroke="#6f9fe0" d="M1-28H55A27 28 0 1 0 47-8"/>
+    <path transform="translate(661 171)" stroke="#4fc79a" d="M1-28H55A27 28 0 1 0 47-8"/>
+    <path transform="translate(741 171)" stroke="#e4e0f0" d="M50-72C45-81 37-86 26-86C11-86 2-77 2-65C2-51 14-47 26-43.5C40-39.5 52-35 52-21C52-8 41 0 26 0C13 0 4-5-1-15"/>
+    <path transform="translate(818 171)" stroke="#e4e0f0" d="M0 0V-56"/>
+    <path transform="translate(818 171)" fill="#c9c24f" stroke="none" d="M-6-92h12a4 4 0 0 1 4 4v12a4 4 0 0 1-4 4h-12a4 4 0 0 1-4-4v-12a4 4 0 0 1 4-4z"/>
+    <path transform="translate(843 171)" stroke="#e4e0f0" d="M0-56H42L0 0H42"/>
+    <path transform="translate(910 171)" stroke="#e4e0f0" d="M1-28H55A27 28 0 1 0 47-8"/>
+  </g>
+</svg>

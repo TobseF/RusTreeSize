@@ -43,6 +43,7 @@ For each image `gui/tests/snapshots/<name>.png` a run writes:
 |---|---|---|
 | `tiles_*`, `sunburst_*` | charts of a small synthetic drive, zooming by click | `tiles/`, `sunburst/` |
 | `hardlink_is_shown_once` | treemap layout only, no rendering | – |
+| `all_symbols_are_in_the_fonts` | characters in `gui/src` that egui would show as an empty box | – |
 | `dialog_*` | "New snapshot": drives, sorting, single folder, browse, drop, options, busy, no drives | `newsnap/` |
 
 Not covered: explorer, search, settings, delete list, context menus, opening a snapshot file, and `App` as a whole.

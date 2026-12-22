@@ -121,15 +121,15 @@ pub fn create(
         archive::mark_cached(out).map_err(|e| format!("{}: {e}", out.display()))?;
     }
     let mb = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
-    let db_info = if compressed { format!("{} → {}", human(raw), human(mb)) } else { human(mb) };
+    let db_info = if compressed { format!("{} ➡ {}", human(raw), human(mb)) } else { human(mb) };
     log.line(&format!("# finished: {errors} errors"));
     // read by the "New snapshot" dialog without having to unpack the snapshot
     log.line(&format!("# statistik eintraege={} sekunden={secs:.1}", dirs + files));
     log.flush();
     let (nd, nf, a0, s0, dbs) = (thousands(dirs), thousands(files), human(agg.alloc[0]), human(agg.size[0]), t.elapsed().as_secs_f64());
     let summary = trf!(
-        "{root}: {nd} Ordner, {nf} Dateien, Größe {a0} │ Belegt {s0} │ Scan {secs:.1}s, DB {dbs:.1}s ({db_info}) │ {errors} gesperrte Pfade",
-        "{root}: {nd} folders, {nf} files, size {a0} │ data {s0} │ scan {secs:.1}s, DB {dbs:.1}s ({db_info}) │ {errors} locked paths"
+        "{root}: {nd} Ordner, {nf} Dateien, Größe {a0} · Belegt {s0} · Scan {secs:.1}s, DB {dbs:.1}s ({db_info}) · {errors} gesperrte Pfade",
+        "{root}: {nd} folders, {nf} files, size {a0} · data {s0} · scan {secs:.1}s, DB {dbs:.1}s ({db_info}) · {errors} locked paths"
     );
     if progress {
         eprintln!("Done. {summary}");

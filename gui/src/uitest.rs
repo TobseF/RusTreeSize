@@ -468,3 +468,29 @@ fn dialog_without_drives_offers_a_folder() {
     assert!(!s.enabled("Scan folder"));
     check(&mut s.h, "newsnap/no_drives");
 }
+
+// ---------- Fonts ----------
+
+/// egui shows an empty box for characters that its built-in fonts do not have.
+#[test]
+fn all_symbols_are_in_the_fonts() {
+    let gui = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut missing = Vec::new();
+    let mut h = Harness::new(|_| {});
+    h.run();
+    for file in std::fs::read_dir(gui.join("src")).unwrap().map(|e| e.unwrap().path()) {
+        // this file is not part of the app
+        if file.extension().is_none_or(|e| e != "rs") || file.ends_with("uitest.rs") {
+            continue;
+        }
+        for (i, line) in std::fs::read_to_string(&file).unwrap().lines().enumerate() {
+            let code = line.split("//").next().unwrap();
+            for c in code.chars().filter(|c| !c.is_ascii()) {
+                if !h.ctx.fonts(|f| f.has_glyph(&egui::FontId::default(), c)) {
+                    missing.push(format!("{c} U+{:04X} {}:{}", c as u32, file.display(), i + 1));
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in the fonts:\n{}", missing.join("\n"));
+}
