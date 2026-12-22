@@ -1,11 +1,13 @@
 //! "New snapshot" dialog: choose a drive or any folder.
 
 use crate::data::{self, human, thousands};
+use crate::host::{Host, System};
 use crate::palette;
 use rustreesize::{archive, tr, trf};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::path::{Path, PathBuf};
 
+#[derive(Default)]
 pub struct Drive {
     pub root: String,
     pub label: String,
@@ -15,10 +17,10 @@ pub struct Drive {
     /// network or cloud drive
     pub remote: bool,
     /// newest snapshot of this drive
-    last: Option<LastScan>,
+    pub last: Option<LastScan>,
 }
 
-struct LastScan {
+pub struct LastScan {
     /// days since 1970 (local date)
     day: i64,
     /// (entries, seconds)
@@ -37,6 +39,7 @@ pub struct Dialog {
     sort: Sort,
     /// sort direction reversed (second click on the same column header)
     reversed: bool,
+    host: Box<dyn Host>,
 }
 
 /// Sort column of the drive list
@@ -76,6 +79,12 @@ pub struct Outcome {
 
 impl Default for Dialog {
     fn default() -> Self {
+        Dialog::new(Box::new(System))
+    }
+}
+
+impl Dialog {
+    pub fn new(host: Box<dyn Host>) -> Self {
         Dialog {
             open: false,
             folder: String::new(),
@@ -86,6 +95,7 @@ impl Default for Dialog {
             options: false,
             sort: Sort::Name,
             reversed: false,
+            host,
         }
     }
 }
@@ -432,7 +442,7 @@ impl Dialog {
     }
 
     fn reload(&mut self, snapshots: &[PathBuf]) {
-        self.drives = list_drives();
+        self.drives = self.host.drives();
         for d in self.drives.iter_mut().filter(|d| d.ready) {
             d.last = last_scan(&d.root, snapshots);
         }
@@ -450,7 +460,7 @@ impl Dialog {
             return out;
         }
         // folder dropped onto the window
-        let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).find(|p| p.is_dir()));
+        let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).find(|p| self.host.is_dir(p)));
         if let Some(p) = dropped {
             self.folder = p.display().to_string();
             self.folder_mode = true;
@@ -502,7 +512,7 @@ impl Dialog {
             return Some(self.drive.clone()).filter(|d| !d.is_empty());
         }
         let f = self.folder.trim();
-        (!f.is_empty() && Path::new(f).is_dir()).then(|| f.to_string())
+        (!f.is_empty() && self.host.is_dir(Path::new(f))).then(|| f.to_string())
     }
 
     fn header(&self, ui: &mut egui::Ui, l: &Look, close: &mut bool) {
@@ -568,7 +578,7 @@ impl Dialog {
     fn drive_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, l: &Look, start: &mut bool) {
         padded(ui, 24, 24, |ui| self.column_headers(ui, l));
         ui.add_space(6.0);
-        let today = day_number(&rustreesize::util::local_stamp().1).unwrap_or(0);
+        let today = day_number(&self.host.now()).unwrap_or(0);
         // keep room for the rest of the dialog
         let rest = 300.0 + if self.folder_mode { 48.0 } else { 0.0 } + if self.options { 100.0 } else { 0.0 };
         let max = (ctx.screen_rect().height() - rest).max(3.0 * ROW);
@@ -622,11 +632,8 @@ impl Dialog {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(12.0);
                                 if ui.add(button(tr!("Durchsuchen", "Browse"), l.button, 36.0)).clicked() {
-                                    let mut dlg = rfd::FileDialog::new().set_title(tr!("Ordner für den Snapshot wählen", "Choose folder to snapshot"));
-                                    if Path::new(&self.folder).is_dir() {
-                                        dlg = dlg.set_directory(&self.folder);
-                                    }
-                                    if let Some(p) = dlg.pick_folder() {
+                                    let title = tr!("Ordner für den Snapshot wählen", "Choose folder to snapshot");
+                                    if let Some(p) = self.host.pick_folder(title, Path::new(&self.folder)) {
                                         self.folder = p.display().to_string();
                                     }
                                 }
@@ -708,11 +715,7 @@ impl Dialog {
                 label(ui, tr!("Speichern in", "Save to"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(button(tr!("Ändern", "Change"), l.button, 36.0)).clicked() {
-                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Snapshot-Ordner wählen", "Choose snapshot folder"));
-                        if snap_dir.is_dir() {
-                            dlg = dlg.set_directory(snap_dir);
-                        }
-                        out.snapshot_dir = dlg.pick_folder();
+                        out.snapshot_dir = self.host.pick_folder(tr!("Snapshot-Ordner wählen", "Choose snapshot folder"), snap_dir);
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.add(egui::Label::new(snap_dir.display().to_string()).truncate());
@@ -748,7 +751,7 @@ impl Dialog {
         if self.folder_mode && !self.folder.trim().is_empty() && self.target().is_none() {
             return (tr!("Ordner existiert nicht.", "Folder does not exist.").into(), l.danger);
         }
-        if let Some(f) = free_space(snap_dir).filter(|f| *f < 3 << 30) {
+        if let Some(f) = self.host.free_space(snap_dir).filter(|f| *f < 3 << 30) {
             let f = human(f);
             return (trf!("Nur noch {f} frei im Snapshot-Ordner", "Only {f} free in the snapshot folder"), l.danger);
         }

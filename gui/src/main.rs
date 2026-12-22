@@ -3,6 +3,7 @@
 
 mod data;
 mod explorer;
+mod host;
 mod menu;
 mod newsnap;
 mod search;
@@ -13,6 +14,8 @@ mod recycle;
 use recycle::recycle;
 mod sunburst;
 mod treemap;
+#[cfg(test)]
+mod uitest;
 
 use data::{date, human, thousands, Snapshot};
 use rustreesize::scan::Stats;

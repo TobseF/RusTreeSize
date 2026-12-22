@@ -22,5 +22,10 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shel
 libc = "0.2"
 trash = "5"
 
+[dev-dependencies]
+# UI tests without a window; the version has to match egui/eframe
+egui_kittest = { version = "=0.31.1", features = ["wgpu", "snapshot"] }
+tempfile = "3"
+
 [build-dependencies]
 winresource = "0.1"

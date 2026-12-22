@@ -10,3 +10,5 @@
 # local binaries and settings
 /*.exe
 /rustreesize.ini
+# images of the UI tests: local only while the UI still changes a lot (see AGENTS.md)
+/gui/tests/snapshots/
