@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RusTreeSize
+Comment=Visualize disk usage
+Comment[de]=Speicherbelegung anzeigen
+Exec=rustreesize-gui %f
+Icon=rustreesize
+Terminal=false
+MimeType=application/x-rustreesize-snapshot;
+Categories=System;Filesystem;Utility;

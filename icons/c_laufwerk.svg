@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <pattern id="h" width="22" height="22" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="22" height="22" fill="#44b27d"/><rect width="9" height="22" fill="#5cc390"/>
+    </pattern>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#8b6cef"/>
+  <!-- drive -->
+  <rect x="34" y="52" width="188" height="152" rx="22" fill="#221f30"/>
+  <g stroke="#221f30" stroke-width="5">
+    <rect x="48" y="66" width="92" height="92" rx="9" fill="#b24472"/>
+    <rect x="140" y="66" width="68" height="52" rx="9" fill="#4477b2"/>
+    <rect x="140" y="118" width="68" height="40" rx="9" fill="url(#h)"/>
+  </g>
+  <rect x="48" y="172" width="120" height="16" rx="8" fill="#3a3550"/>
+  <rect x="48" y="172" width="86" height="16" rx="8" fill="#e0b84c"/>
+  <circle cx="196" cy="180" r="9" fill="#44b27d"/>
+</svg>

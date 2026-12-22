@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#221f30"/>
+  <!-- terminal window -->
+  <rect x="34" y="50" width="188" height="156" rx="16" fill="#18161f" stroke="#8b6cef" stroke-width="6"/>
+  <path d="M37,66 a13,13 0 0 1 13,-13 h156 a13,13 0 0 1 13,13 v14 h-182 z" fill="#8b6cef"/>
+  <circle cx="58" cy="67" r="6" fill="#b24472"/>
+  <circle cx="78" cy="67" r="6" fill="#b2b144"/>
+  <circle cx="98" cy="67" r="6" fill="#44b27d"/>
+  <!-- prompt >_ -->
+  <path d="M62,112 L102,140 L62,168" fill="none" stroke="#e4e0f0" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="116" y="160" width="62" height="15" rx="7" fill="#d0708f"/>
+</svg>

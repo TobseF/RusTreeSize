@@ -1,0 +1,37 @@
+[package]
+name = "rustreesize"
+version = "0.1.0"
+edition = "2021"
+description = "Fast parallel disk snapshots into SQLite with a query CLI (Windows, Linux)"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+crossbeam-deque = "0.8"
+indicatif = "0.17"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = { version = "0.13", features = ["zstdmt"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_SystemInformation",
+    "Win32_Globalization",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[workspace]
+members = ["gui"]

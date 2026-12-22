@@ -1,0 +1,12 @@
+/target/
+/dist/
+# local build setting (target folder outside the repo)
+/.cargo/config.toml
+# snapshots contain complete file lists of the machine - never commit them
+/snapshots/
+*.db
+*.db.zst
+*.trsnp
+# local binaries and settings
+/*.exe
+/rustreesize.ini
