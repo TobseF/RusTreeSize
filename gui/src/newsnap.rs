@@ -3,7 +3,7 @@
 use crate::data::{self, human, thousands};
 use crate::host::{Host, System};
 use crate::palette;
-use rustreesize::{archive, tr, trf};
+use rustreesize::{archive, scan::Method, tr, trf};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +31,9 @@ pub struct Dialog {
     pub open: bool,
     folder: String,
     threads: usize,
+    method: Method,
+    /// administrator rights
+    admin: bool,
     drives: Vec<Drive>,
     /// selected drive; empty = custom folder
     drive: String,
@@ -71,8 +74,8 @@ impl Sort {
 /// What the user triggered in the dialog
 #[derive(Default)]
 pub struct Outcome {
-    /// (base path, threads)
-    pub start: Option<(String, usize)>,
+    /// (base path, method, threads)
+    pub start: Option<(String, Method, usize)>,
     /// new snapshot folder
     pub snapshot_dir: Option<PathBuf>,
 }
@@ -89,6 +92,8 @@ impl Dialog {
             open: false,
             folder: String::new(),
             threads: rustreesize::settings::default_threads(),
+            method: Method::Auto,
+            admin: false,
             drives: Vec::new(),
             drive: String::new(),
             folder_mode: false,
@@ -434,9 +439,11 @@ fn drive_row(ui: &mut egui::Ui, d: &Drive, selected: bool, today: i64, l: &Look)
 }
 
 impl Dialog {
-    pub fn show_dialog(&mut self, threads: usize, snapshots: &[PathBuf]) {
+    pub fn show_dialog(&mut self, method: Method, threads: usize, snapshots: &[PathBuf]) {
         self.open = true;
         self.threads = threads;
+        self.method = method;
+        self.admin = self.host.is_admin();
         self.options = false;
         self.reload(snapshots);
     }
@@ -497,7 +504,7 @@ impl Dialog {
             });
         if start && !busy {
             if let Some(path) = self.target() {
-                out.start = Some((path, self.threads.max(1)));
+                out.start = Some((path, self.method, self.threads.max(1)));
             }
         }
         if out.start.is_some() || close {
@@ -580,7 +587,7 @@ impl Dialog {
         ui.add_space(6.0);
         let today = day_number(&self.host.now()).unwrap_or(0);
         // keep room for the rest of the dialog
-        let rest = 300.0 + if self.folder_mode { 48.0 } else { 0.0 } + if self.options { 100.0 } else { 0.0 };
+        let rest = 300.0 + if self.folder_mode { 48.0 } else { 0.0 } + if self.options { 100.0 + if cfg!(windows) { 64.0 } else { 0.0 } } else { 0.0 };
         let max = (ctx.screen_rect().height() - rest).max(3.0 * ROW);
         padded(ui, 12, 12, |ui| {
             egui::ScrollArea::vertical().max_height(max).min_scrolled_height(max).show(ui, |ui| {
@@ -738,6 +745,20 @@ impl Dialog {
                     }
                 });
             });
+            // everywhere else there is only one method
+            if cfg!(windows) {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    label(ui, tr!("Scan-Methode", "Scan method"));
+                    method_box(ui, "newsnap_method", &mut self.method, 220.0);
+                    if self.method != Method::Folders && !self.admin {
+                        let hint = tr!("MFT braucht einen Start als Administrator", "MFT needs a start as administrator");
+                        let color = if self.method == Method::Mft { l.warn } else { l.weak };
+                        ui.add(egui::Label::new(RichText::new(hint).size(13.0).color(color)).truncate());
+                    }
+                });
+            }
             ui.add_space(14.0);
         });
         ui.add_space(4.0);
@@ -800,6 +821,20 @@ impl Dialog {
                 });
             });
     }
+}
+
+/// Selection of the scan method (also used by the settings)
+pub fn method_box(ui: &mut egui::Ui, id: &str, method: &mut Method, width: f32) {
+    let name = |m: Method| match m {
+        Method::Auto => tr!("Automatisch", "Automatic"),
+        Method::Folders => tr!("Ordner für Ordner", "Folder by folder"),
+        Method::Mft => tr!("MFT (nur NTFS)", "MFT (NTFS only)"),
+    };
+    egui::ComboBox::from_id_salt(id).selected_text(name(*method)).width(width).show_ui(ui, |ui| {
+        for m in Method::ALL {
+            ui.selectable_value(method, m, name(m));
+        }
+    });
 }
 
 /// New file name for a snapshot of `root`

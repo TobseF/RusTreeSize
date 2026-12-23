@@ -143,53 +143,13 @@ fn fill(
     }
 }
 
-/// Squarified treemap (Bruls et al.). `vals` descending, sum = area of `rect`.
+/// Squarified treemap. `vals` descending, sum = area of `rect`.
 pub fn squarify(vals: &[f64], rect: Rect) -> Vec<Rect> {
-    let mut out = Vec::with_capacity(vals.len());
-    let (mut x, mut y, mut w, mut h) = (rect.min.x as f64, rect.min.y as f64, rect.width() as f64, rect.height() as f64);
-    let mut i = 0;
-    while i < vals.len() {
-        let side = w.min(h).max(1e-9);
-        let mut j = i;
-        let mut sum = 0.0;
-        let mut best = f64::MAX;
-        while j < vals.len() {
-            let s2 = sum + vals[j];
-            let rmax = vals[i];
-            let rmin = vals[j];
-            let worst = ((side * side * rmax) / (s2 * s2)).max((s2 * s2) / (side * side * rmin.max(1e-9)));
-            if worst > best {
-                break;
-            }
-            best = worst;
-            sum = s2;
-            j += 1;
-        }
-        let row = &vals[i..j];
-        if w >= h {
-            let sw = if h > 0.0 { sum / h } else { 0.0 };
-            let mut yy = y;
-            for v in row {
-                let hh = if sw > 0.0 { v / sw } else { 0.0 };
-                out.push(Rect::from_min_size(Pos2::new(x as f32, yy as f32), Vec2::new(sw as f32, hh as f32)));
-                yy += hh;
-            }
-            x += sw;
-            w -= sw;
-        } else {
-            let sh = if w > 0.0 { sum / w } else { 0.0 };
-            let mut xx = x;
-            for v in row {
-                let ww = if sh > 0.0 { v / sh } else { 0.0 };
-                out.push(Rect::from_min_size(Pos2::new(xx as f32, y as f32), Vec2::new(ww as f32, sh as f32)));
-                xx += ww;
-            }
-            y += sh;
-            h -= sh;
-        }
-        i = j;
-    }
-    out
+    let area = [rect.min.x as f64, rect.min.y as f64, rect.width() as f64, rect.height() as f64];
+    rustreesize::treemap::squarify(vals, area)
+        .into_iter()
+        .map(|[x, y, w, h]| Rect::from_min_size(Pos2::new(x as f32, y as f32), Vec2::new(w as f32, h as f32)))
+        .collect()
 }
 
 pub enum Action {

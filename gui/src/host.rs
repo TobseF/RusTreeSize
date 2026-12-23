@@ -8,6 +8,8 @@ pub trait Host {
     /// Free space on the drive that contains `p`
     fn free_space(&self, p: &Path) -> Option<u64>;
     fn is_dir(&self, p: &Path) -> bool;
+    /// Administrator rights, needed for the MFT scan
+    fn is_admin(&self) -> bool;
     /// Local date, "YYYY-MM-DD…"
     fn now(&self) -> String;
     /// Native folder dialog, opened in `start` if that exists; `None` = cancelled
@@ -28,6 +30,10 @@ impl Host for System {
 
     fn is_dir(&self, p: &Path) -> bool {
         p.is_dir()
+    }
+
+    fn is_admin(&self) -> bool {
+        rustreesize::scan::is_admin()
     }
 
     fn now(&self) -> String {

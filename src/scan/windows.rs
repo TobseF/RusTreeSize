@@ -202,6 +202,24 @@ pub fn process(
     }
 }
 
+/// Does the program run with administrator rights?
+pub fn is_admin() -> bool {
+    use windows_sys::Win32::Security::*;
+    use windows_sys::Win32::System::Threading::*;
+    unsafe {
+        let mut tok: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok) == 0 {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0;
+        let size = size_of::<TOKEN_ELEVATION>() as u32;
+        let ok = GetTokenInformation(tok, TokenElevation, &mut e as *mut _ as *mut _, size, &mut len);
+        CloseHandle(tok);
+        ok != 0 && e.TokenIsElevated != 0
+    }
+}
+
 /// Tries to enable SeBackupPrivilege (only possible in an administrator console).
 /// This allows reading folders whose ACL would otherwise deny access.
 pub fn enable_backup_privilege() -> bool {

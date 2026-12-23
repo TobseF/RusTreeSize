@@ -156,12 +156,41 @@ The command line tool speaks English. The examples use Windows syntax; on Linux,
 ```powershell
 .\rustreesize.exe scan C:\ -t 32          # snapshot to .\snapshots\C_<date>.trsnp, errors in .log
 .\rustreesize.exe bench C:\Windows        # find the best number of threads
+.\rustreesize.exe scan E:\ -m mft          # read the NTFS file table (administrator console)
 ```
 In an **administrator console**, SeBackupPrivilege is enabled, so there are hardly any "access denied" errors.
 Locked folders are recorded in the `.log` file and the scan continues.
 
 Benchmark (Windows, Ryzen 7950X3D, NVMe, 2026-12-19): plateau of ~200k entries/s from ~12 threads,
 full C: scan (8.9 million entries) in 51 s, building the database ~1–2 min, database 1.6 GB.
+
+#### Scan methods (Windows)
+`-m auto|folders|mft`, in the GUI under "Options" of the new snapshot and in the settings:
+
+- `folders` lists folder by folder. Works everywhere.
+- `mft` reads the file table (Master File Table) of an NTFS drive directly, like
+  [rust-dirstat](https://github.com/joreeves/rust-dirstat). Needs administrator rights.
+- `auto` (default) uses `mft` for complete NTFS drives if started as administrator, otherwise `folders`.
+  Rescanning a folder in the GUI always uses `folders`.
+
+| Drive (2026-12-23) | Entries | `folders` | `mft` |
+|---|---|---|---|
+| 0.8 TB partition, hard disk | 55k | 12.8 s | 1.0 s |
+| 4.6 TB partition, hard disk | 175k | 35 s | 1.6 s |
+| 4.6 TB partition, hard disk | 1.1 million | 292 s | 13 s |
+| 20 TB, hard disk | 2.1 million | 420 s | 12 s |
+| 1 TB, NVMe | 123k | 0.4 s | 0.2 s |
+| 4 TB, NVMe, file table in the Windows cache | 9.2 million | 27–48 s | 5–16 s |
+
+Only the scan without building the database, one run each except for the last row. `mft` reads the whole file
+table (1 KB per file, 9 GB in the last row), so the drive's sequential speed is the limit if it is not cached:
+the 4 TB drive only delivered 65 MB/s that day, and an uncached scan took 144 s.
+
+Changes of the last few seconds can be missing with `mft`. Sizes can differ from `folders`: the folder listing
+of NTFS can hold outdated sizes, for example of open log files or files with several hardlinks.
+
+If the direct read fails with "not supported" (error 50), start RusTreeSize from Explorer or the start menu. This
+was seen in programs started by a sandboxed app. `auto` lists the folders then and notes the reason in the `.log` file.
 
 ### Queries (without -d: newest snapshot)
 ```powershell
@@ -187,11 +216,24 @@ Folder values are recursive. `newest` = most recent change in the subtree.
 Snapshots are named `.trsnp`, compressed or not (detected by content). The Windows installer and the
 .deb associate `.trsnp` with the GUI.
 
+A compressed snapshot is a ZIP archive:
+
+| File | Content |
+|---|---|
+| `info.ini` | `date` of the scan, `type` (`drive` or `folder`), scanned `path`, number of `files` and `folders` |
+| `thumbnail.png` | the tile view without labels (theme Hazelnut) |
+| `snapshot.db.zst` | the SQLite database |
+
+The Windows installer also registers a thumbnail handler (`rustreesize_thumbs.dll`), so Explorer shows the
+tile view instead of the file icon. The portable version does not register anything. Uncompressed snapshots
+and ones written by earlier versions keep the icon until they are rescanned.
+
 Format: **zstd level 9**. Measured on the 1.6 GB snapshot: zstd 258 MB in 2.7 s (unpacking 1.6 s),
 ZIP/Deflate 342–349 MB in 35 s (unpacking 3.6 s). SQLite needs random access, so an archive is unpacked
 once into `rustreesize-cache` in the temp folder (`%TEMP%` or `/tmp`). The cached copy is reused as long as
 the archive does not change (the 3 most recently used ones are kept). Changes made in the GUI (rescan,
-delete) rewrite the archive afterwards. Existing `.zip` files (containing a .db) can be read.
+delete) rewrite the archive, including `info.ini` and the thumbnail. Older zstd snapshots and `.zip` files
+(containing a .db) can be read.
 
 ## Known limitations
 - Hardlinks are detected by file ID (NTFS) or inode and counted only once (`dup=1` = additional name).

@@ -1,5 +1,6 @@
 //! Parallel directory scanner. Reading a directory is platform dependent
-//! (`windows.rs`, `unix.rs`), everything else lives here.
+//! (`windows.rs`, `unix.rs`), everything else lives here. `mft.rs` is a faster alternative for
+//! complete NTFS drives.
 //! Work distribution: work stealing (crossbeam-deque), each thread works LIFO (depth first),
 //! idle threads steal half of another thread's queue.
 
@@ -20,7 +21,39 @@ mod sys;
 #[path = "unix.rs"]
 mod sys;
 
-pub use sys::enable_backup_privilege;
+#[cfg(windows)]
+mod mft;
+
+pub use sys::{enable_backup_privilege, is_admin};
+
+/// How the entries are read
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Method {
+    /// MFT for complete NTFS drives with administrator rights, otherwise folder by folder
+    #[default]
+    Auto,
+    /// List every folder
+    Folders,
+    /// Read the NTFS Master File Table (Windows, administrator)
+    Mft,
+}
+
+impl Method {
+    pub const ALL: [Method; 3] = [Method::Auto, Method::Folders, Method::Mft];
+
+    /// Name in the settings file and on the command line
+    pub fn id(self) -> &'static str {
+        match self {
+            Method::Auto => "auto",
+            Method::Folders => "folders",
+            Method::Mft => "mft",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Method> {
+        Method::ALL.into_iter().find(|m| m.id().eq_ignore_ascii_case(s))
+    }
+}
 
 /// Directory attribute (Windows numbering, also used for snapshots on Linux)
 const ATTR_DIR: u32 = 0x10;
@@ -93,6 +126,69 @@ pub fn scan(root: &str, threads: usize, collect: bool, log: &Logger, progress: b
     let st = Stats::default();
     let (recs, elapsed) = scan_with(root, threads, collect, log, progress, &st)?;
     Ok(ScanResult { recs, stats: st, elapsed })
+}
+
+/// Scans with the given method and also returns the one that was used (never `Auto`).
+/// `Auto` falls back to listing the folders if the MFT cannot be read, `Mft` returns the error.
+pub fn scan_method(
+    root: &str,
+    method: Method,
+    threads: usize,
+    log: &Logger,
+    progress: bool,
+    st: &Stats,
+) -> std::io::Result<(Vec<Rec>, Duration, Method)> {
+    let try_mft = match method {
+        Method::Auto => is_admin() && is_ntfs_volume(root),
+        Method::Folders => false,
+        Method::Mft => true,
+    };
+    if try_mft {
+        match scan_mft(root, threads, log, progress, st) {
+            Ok((recs, elapsed)) => return Ok((recs, elapsed, Method::Mft)),
+            Err(e) if method == Method::Mft => return Err(e),
+            Err(e) => {
+                log.line(&format!("# MFT scan failed, listing the folders instead: {e}"));
+                for c in [&st.dirs, &st.files, &st.size, &st.alloc, &st.errors, &st.links_skipped] {
+                    c.store(0, SeqCst);
+                }
+            }
+        }
+    }
+    let (recs, elapsed) = scan_with(root, threads, true, log, progress, st)?;
+    Ok((recs, elapsed, Method::Folders))
+}
+
+#[cfg(windows)]
+fn scan_mft(root: &str, threads: usize, log: &Logger, progress: bool, st: &Stats) -> std::io::Result<(Vec<Rec>, Duration)> {
+    let done = AtomicBool::new(false);
+    let start = Instant::now();
+    let recs = thread::scope(|s| {
+        s.spawn(|| progress_loop(st, &done, start, progress));
+        let r = mft::scan(root, threads, log, st);
+        done.store(true, Release);
+        r
+    })?;
+    let elapsed = start.elapsed();
+    log.flush();
+    Ok((recs, elapsed))
+}
+
+#[cfg(not(windows))]
+fn scan_mft(_: &str, _: usize, _: &Logger, _: bool, _: &Stats) -> std::io::Result<(Vec<Rec>, Duration)> {
+    let msg = crate::tr!("MFT-Scan gibt es nur unter Windows", "the MFT scan is only available on Windows");
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, msg))
+}
+
+/// Is `root` a complete NTFS drive?
+fn is_ntfs_volume(root: &str) -> bool {
+    #[cfg(windows)]
+    return mft::is_ntfs_volume(root);
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        false
+    }
 }
 
 /// Like `scan`, but with counters visible from outside (for progress displays, e.g. in the GUI).

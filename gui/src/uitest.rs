@@ -9,7 +9,7 @@ use crate::{palette, sunburst, treemap};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
-use rustreesize::scan::Rec;
+use rustreesize::scan::{Method, Rec};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -228,11 +228,12 @@ struct FakeHost {
     free: u64,
     /// result of the native folder dialog; `None` = the user cancels
     picked: Option<&'static str>,
+    admin: bool,
 }
 
 impl Default for FakeHost {
     fn default() -> Self {
-        FakeHost { drives: sample_drives, free: 500 * GB, picked: None }
+        FakeHost { drives: sample_drives, free: 500 * GB, picked: None, admin: false }
     }
 }
 
@@ -247,6 +248,10 @@ impl Host for FakeHost {
 
     fn is_dir(&self, p: &Path) -> bool {
         p == Path::new(PHOTOS)
+    }
+
+    fn is_admin(&self) -> bool {
+        self.admin
     }
 
     fn now(&self) -> String {
@@ -277,6 +282,7 @@ struct DialogState {
     snapshots: Vec<PathBuf>,
     busy: bool,
     started: Option<String>,
+    method: Option<Method>,
     snapshot_dir: Option<PathBuf>,
     _dir: tempfile::TempDir,
 }
@@ -303,13 +309,16 @@ impl DialogScene {
         let snapshots = vec![c, dir.path().join("D_2025-03-01_0900.db")];
 
         let mut dialog = Dialog::new(Box::new(host));
-        dialog.show_dialog(rustreesize::settings::default_threads(), &snapshots);
-        let state = DialogState { dialog, snapshots, busy, started: None, snapshot_dir: None, _dir: dir };
+        dialog.show_dialog(Method::Auto, rustreesize::settings::default_threads(), &snapshots);
+        let state = DialogState { dialog, snapshots, busy, started: None, method: None, snapshot_dir: None, _dir: dir };
         let mut h = Harness::builder().with_size([800.0, 620.0]).build_state(
             |ctx, s: &mut DialogState| {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(palette::bg())).show(ctx, |_| {});
                 let out = s.dialog.ui(ctx, Path::new("C:\\Snapshots"), &s.snapshots, s.busy);
-                s.started = out.start.map(|(root, _)| root).or(s.started.take());
+                if let Some((root, method, _)) = out.start {
+                    s.started = Some(root);
+                    s.method = Some(method);
+                }
                 s.snapshot_dir = out.snapshot_dir.or(s.snapshot_dir.take());
             },
             state,
@@ -453,6 +462,29 @@ fn dialog_options_and_low_space() {
     check(&mut s.h, "newsnap/options_low_space");
     s.click("Change");
     assert_eq!(s.h.state().snapshot_dir.as_deref(), Some(Path::new(PHOTOS)));
+}
+
+/// The MFT scan only exists on Windows
+#[cfg(windows)]
+#[test]
+fn dialog_scan_method() {
+    const HINT: &str = "MFT needs a start as administrator";
+    let mut s = DialogScene::new(FakeHost::default());
+    s.click("Options");
+    assert!(s.h.query_by_label(HINT).is_some());
+    let boxes = s.h.query_all_by_role(egui::accesskit::Role::ComboBox).count();
+    assert_eq!(boxes, 2, "threads and method");
+    s.h.query_all_by_role(egui::accesskit::Role::ComboBox).last().unwrap().simulate_click();
+    s.h.run();
+    s.click("MFT (NTFS only)");
+    check(&mut s.h, "newsnap/method_mft");
+    s.click("Scan C:");
+    assert_eq!(s.h.state().method, Some(Method::Mft));
+
+    drop(s);
+    let mut s = DialogScene::new(FakeHost { admin: true, ..Default::default() });
+    s.click("Options");
+    assert!(s.h.query_by_label(HINT).is_none(), "administrators need no hint");
 }
 
 #[test]

@@ -44,7 +44,7 @@ For each image `gui/tests/snapshots/<name>.png` a run writes:
 | `tiles_*`, `sunburst_*` | charts of a small synthetic drive, zooming by click | `tiles/`, `sunburst/` |
 | `hardlink_is_shown_once` | treemap layout only, no rendering | – |
 | `all_symbols_are_in_the_fonts` | characters in `gui/src` that egui would show as an empty box | – |
-| `dialog_*` | "New snapshot": drives, sorting, single folder, browse, drop, options, busy, no drives | `newsnap/` |
+| `dialog_*` | "New snapshot": drives, sorting, single folder, browse, drop, options, scan method (Windows), busy, no drives | `newsnap/` |
 
 Not covered: explorer, search, settings, delete list, context menus, opening a snapshot file, and `App` as a whole.
 `App::new` reads the real settings and snapshots, and deleting really moves files to the recycle bin.
@@ -57,7 +57,7 @@ Not covered: explorer, search, settings, delete list, context menus, opening a s
 - **Charts:** `Scene::new(Chart::Tiles, "hazelnut", &tree)`, then `click_tile("Users")` and `check("tiles/<name>")`.
 - **Dialog:** `DialogScene::new(FakeHost { free: 2 * GB, ..Default::default() })`, then `click("Options")`,
   `enter_folder(..)` and `check(&mut s.h, "newsnap/<name>")`. Use `DialogScene::with` for theme, language and busy.
-- **System access:** drives, free space, date and native dialogs go through the `Host` trait (`gui/src/host.rs`).
+- **System access:** drives, free space, administrator rights, date and native dialogs go through the `Host` trait (`gui/src/host.rs`).
   Code under test must not call the system directly, or the result depends on the machine.
 - Prefer assertions for behaviour and use images for the look only.
 

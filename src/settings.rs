@@ -4,6 +4,7 @@
 //! If there is none, it lives in `%USERPROFILE%\.rustreesize\rustreesize.ini` (installed mode);
 //! the folder is created on the first save.
 
+use crate::scan::Method;
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "rustreesize.ini";
@@ -16,6 +17,7 @@ pub struct Settings {
     /// Folder for snapshots; relative = relative to the folder of the INI file. Empty = default.
     pub snapshot_dir: String,
     pub threads: usize,
+    pub scan_method: Method,
     /// save new snapshots zstd-compressed
     pub compress: bool,
     /// show hidden folders/files hatched
@@ -61,6 +63,7 @@ impl Settings {
             theme: "hazelnut".into(),
             snapshot_dir,
             threads: default_threads(),
+            scan_method: Method::Auto,
             compress: true,
             hatch_hidden: true,
             file,
@@ -106,6 +109,7 @@ impl Settings {
                         self.threads = n.clamp(1, 512);
                     }
                 }
+                "scan_method" => self.scan_method = Method::parse(v).unwrap_or_default(),
                 "compress" => self.compress = flag(v),
                 "hatch_hidden" => self.hatch_hidden = flag(v),
                 _ => {}
@@ -125,10 +129,12 @@ impl Settings {
              ; relative = relative to the folder of this file\n\
              snapshot_dir={}\n\
              threads={}\n\
+             ; auto | folders | mft (mft: NTFS drives, needs administrator rights)\n\
+             scan_method={}\n\
              ; save new snapshots zstd-compressed\n\
              compress={}\n\
              hatch_hidden={}\n",
-            self.language, self.theme, self.snapshot_dir, self.threads, self.compress, self.hatch_hidden
+            self.language, self.theme, self.snapshot_dir, self.threads, self.scan_method.id(), self.compress, self.hatch_hidden
         )
     }
 

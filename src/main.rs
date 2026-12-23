@@ -1,6 +1,6 @@
 mod query;
 
-use rustreesize::{archive, scan, settings::Settings, util};
+use rustreesize::{archive, scan::{self, Method}, settings::Settings, util};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use util::*;
@@ -28,6 +28,10 @@ enum Cmd {
         /// Number of parallel scan threads (default: from rustreesize.ini, else 2 × logical cores)
         #[arg(short, long)]
         threads: Option<usize>,
+        /// auto | folders | mft. mft reads the file table of an NTFS drive directly (fast, needs an
+        /// administrator console); auto uses it for complete drives if possible (default: from rustreesize.ini)
+        #[arg(short, long, value_parser = parse_method)]
+        method: Option<Method>,
         /// Output file (default: <snapshot folder>\<drive>_<date>.trsnp); extension .zst = compressed, .db = uncompressed
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -64,6 +68,9 @@ enum Cmd {
         /// Runs per thread count (the best one counts)
         #[arg(short, long, default_value_t = 2)]
         runs: usize,
+        /// folders | mft
+        #[arg(short, long, value_parser = parse_method, default_value = "folders")]
+        method: Method,
     },
     /// Snapshot metadata
     Info,
@@ -125,6 +132,10 @@ enum Cmd {
     },
 }
 
+fn parse_method(s: &str) -> Result<Method, String> {
+    Method::parse(s).ok_or_else(|| "expected auto, folders or mft".into())
+}
+
 fn newest_db(set: &Settings) -> Result<PathBuf, String> {
     let dirs = [set.snapshot_dir(), PathBuf::from("snapshots"), rustreesize::settings::exe_dir().join("snapshots")];
     dirs.iter()
@@ -159,11 +170,11 @@ fn main() {
 fn run(cli: Cli) -> query::R<()> {
     let set = Settings::load();
     match cli.cmd {
-        Cmd::Scan { root, threads, out, compress, no_compress, quiet } => {
+        Cmd::Scan { root, threads, method, out, compress, no_compress, quiet } => {
             let comp = if compress { true } else if no_compress { false } else { set.compress };
-            cmd_scan(&set, &root, threads.unwrap_or(set.threads), out, comp, quiet)
+            cmd_scan(&set, &root, method.unwrap_or(set.scan_method), threads.unwrap_or(set.threads), out, comp, quiet)
         }
-        Cmd::Bench { root, threads, runs } => cmd_bench(&root, &threads, runs),
+        Cmd::Bench { root, threads, runs, method } => cmd_bench(&root, method, &threads, runs),
         Cmd::Compress { file, keep } => {
             if archive::is_compressed(&file) {
                 return Err("is already compressed".into());
@@ -240,34 +251,43 @@ fn run(cli: Cli) -> query::R<()> {
     }
 }
 
-fn cmd_scan(set: &Settings, root: &str, threads: usize, out: Option<PathBuf>, compress: bool, quiet: bool) -> query::R<()> {
+fn cmd_scan(set: &Settings, root: &str, method: Method, threads: usize, out: Option<PathBuf>, compress: bool, quiet: bool) -> query::R<()> {
     let (stamp, _) = local_stamp();
     let out = out.unwrap_or_else(|| set.snapshot_dir().join(format!("{}_{stamp}.{}", rustreesize::snapshot::label_for(root), archive::EXT)));
     let compress = archive::wants_compression(&out, compress);
     let st = scan::Stats::default();
-    rustreesize::snapshot::create(root, threads, &out, compress, &st, !quiet, &|_| {})?;
+    rustreesize::snapshot::create(root, method, threads, &out, compress, &st, !quiet, &|_| {})?;
     Ok(())
 }
 
-fn cmd_bench(root: &str, threads: &[usize], runs: usize) -> query::R<()> {
+fn cmd_bench(root: &str, method: Method, threads: &[usize], runs: usize) -> query::R<()> {
     let log = scan::Logger::new(None)?;
+    // (entries, time)
+    let run = |threads: usize, progress: bool| -> std::io::Result<(u64, std::time::Duration)> {
+        let st = scan::Stats::default();
+        let t = if method == Method::Folders {
+            scan::scan_with(root, threads, false, &log, progress, &st)?.1
+        } else {
+            scan::scan_method(root, method, threads, &log, progress, &st)?.1
+        };
+        let relaxed = std::sync::atomic::Ordering::Relaxed;
+        Ok((st.dirs.load(relaxed) + st.files.load(relaxed), t))
+    };
     let backup = scan::enable_backup_privilege();
     eprintln!(
         "Benchmark on {root} │ logical cores {} │ backup privilege {backup}",
         std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)
     );
     eprintln!("Warming up (fills the file system cache, not counted) …");
-    let w = scan::scan(root, default_threads(), false, &log, true)?;
-    let n = w.stats.dirs.load(std::sync::atomic::Ordering::Relaxed) + w.stats.files.load(std::sync::atomic::Ordering::Relaxed);
-    eprintln!("  {} entries in {:.2}s (cold)", thousands(n), w.elapsed.as_secs_f64());
+    let (n, cold) = run(default_threads(), true)?;
+    eprintln!("  {} entries in {:.2}s (cold)", thousands(n), cold.as_secs_f64());
     println!("{:>8} {:>10} {:>14} {:>9}", "Threads", "Time", "Entries/s", "Speedup");
     let mut base = 0f64;
     let mut best = (0usize, 0f64);
     for &t in threads {
         let mut best_secs = f64::MAX;
         for _ in 0..runs.max(1) {
-            let r = scan::scan(root, t, false, &log, false)?;
-            best_secs = best_secs.min(r.elapsed.as_secs_f64());
+            best_secs = best_secs.min(run(t, false)?.1.as_secs_f64());
         }
         let rate = n as f64 / best_secs;
         if base == 0.0 {

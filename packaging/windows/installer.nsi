@@ -5,6 +5,10 @@ Unicode true
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\rustreesize"
 
 !define PROGID "RusTreeSize.Snapshot"
+; Explorer thumbnail handler, same CLSID as in thumbs/src/lib.rs
+!define THUMB_CLSID "{7B1E4A52-9C3D-4F8E-A6B1-2D5C8E0F4A93}"
+!define THUMB_IID "{E357FCCD-A995-4576-B01F-234630154E96}"
+!define APPROVED "Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved"
 
 Name "RusTreeSize ${VERSION}"
 OutFile "${OUTFILE}"
@@ -55,6 +59,11 @@ Section
   File "${BINDIR}/rustreesize.exe"
   File "${BINDIR}/rustreesize-gui.exe"
   File "${SRCDIR}/README.md"
+  ; Explorer may still hold the old DLL: move it aside, it is removed after the next restart
+  Delete "$INSTDIR\rustreesize_thumbs.old"
+  Rename "$INSTDIR\rustreesize_thumbs.dll" "$INSTDIR\rustreesize_thumbs.old"
+  Delete /REBOOTOK "$INSTDIR\rustreesize_thumbs.old"
+  File "${BINDIR}/rustreesize_thumbs.dll"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\rustreesize.lnk" "$INSTDIR\rustreesize-gui.exe"
   WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "RusTreeSize"
@@ -69,6 +78,13 @@ Section
   WriteRegStr HKLM "Software\Classes\${PROGID}" "" "RusTreeSize Snapshot"
   WriteRegStr HKLM "Software\Classes\${PROGID}\DefaultIcon" "" "$INSTDIR\rustreesize-gui.exe,0"
   WriteRegStr HKLM "Software\Classes\${PROGID}\shell\open\command" "" '"$INSTDIR\rustreesize-gui.exe" "%1"'
+  ; show the thumbnail stored in the snapshot instead of the file icon (without an icon overlay)
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}" "" "RusTreeSize Thumbnail Handler"
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}\InprocServer32" "" "$INSTDIR\rustreesize_thumbs.dll"
+  WriteRegStr HKLM "Software\Classes\CLSID\${THUMB_CLSID}\InprocServer32" "ThreadingModel" "Apartment"
+  WriteRegStr HKLM "Software\Classes\.trsnp\ShellEx\${THUMB_IID}" "" "${THUMB_CLSID}"
+  WriteRegStr HKLM "Software\Classes\${PROGID}" "TypeOverlay" ""
+  WriteRegStr HKLM "${APPROVED}" "${THUMB_CLSID}" "RusTreeSize Thumbnail Handler"
   Call RefreshShell
 SectionEnd
 
@@ -79,6 +95,10 @@ Section "Uninstall"
   Delete "$INSTDIR\rustreesize.exe"
   Delete "$INSTDIR\rustreesize-gui.exe"
   Delete "$INSTDIR\README.md"
+  Delete /REBOOTOK "$INSTDIR\rustreesize_thumbs.dll"
+  Delete /REBOOTOK "$INSTDIR\rustreesize_thumbs.old"
+  DeleteRegKey HKLM "Software\Classes\CLSID\${THUMB_CLSID}"
+  DeleteRegValue HKLM "${APPROVED}" "${THUMB_CLSID}"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\rustreesize.lnk"

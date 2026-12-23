@@ -18,7 +18,7 @@ mod treemap;
 mod uitest;
 
 use data::{date, human, thousands, Snapshot};
-use rustreesize::scan::Stats;
+use rustreesize::scan::{Method, Stats};
 use rustreesize::settings::Settings;
 use rustreesize::{archive, tr, trf};
 use eframe::egui::{self, RichText, Vec2};
@@ -419,7 +419,7 @@ impl App {
     }
 
     /// Create a complete snapshot of `root` at `out` (background)
-    fn start_create(&mut self, root: String, threads: usize, out: PathBuf, compress: bool, done: Done, label: String) {
+    fn start_create(&mut self, root: String, method: Method, threads: usize, out: PathBuf, compress: bool, done: Done, label: String) {
         if self.job.is_some() {
             return;
         }
@@ -427,7 +427,7 @@ impl App {
         let phase = Arc::new(Mutex::new(String::from(tr!("Scanne", "Scanning"))));
         let (st, ph) = (stats.clone(), phase.clone());
         let handle = std::thread::spawn(move || -> Result<String, String> {
-            rustreesize::snapshot::create(&root, threads, &out, compress, &st, false, &|p| *ph.lock().unwrap() = p.to_string())
+            rustreesize::snapshot::create(&root, method, threads, &out, compress, &st, false, &|p| *ph.lock().unwrap() = p.to_string())
         });
         self.job = Some(Job { label, stats: Some(stats), phase, started: Instant::now(), handle, done });
     }
@@ -459,7 +459,7 @@ impl App {
         };
         let keep = s.full_path(self.cur);
         let threads = self.set.threads.max(1);
-        self.start_create(basis.clone(), threads, tmp.clone(), compress, Done::Replace { tmp, orig, keep }, trf!("Aktualisiere Snapshot {basis}", "Updating snapshot {basis}"));
+        self.start_create(basis.clone(), self.set.scan_method, threads, tmp.clone(), compress, Done::Replace { tmp, orig, keep }, trf!("Aktualisiere Snapshot {basis}", "Updating snapshot {basis}"));
     }
 
     fn start_search(&mut self) {
@@ -758,7 +758,7 @@ impl App {
                     self.start_update();
                 }
                 if ui.add_enabled(!busy, egui::Button::new(tr!("➕ Neuer Snapshot", "➕ New snapshot"))).clicked() {
-                    self.newsnap.show_dialog(self.set.threads, &self.snapshots);
+                    self.newsnap.show_dialog(self.set.scan_method, self.set.threads, &self.snapshots);
                 }
                 if let Some(p) = pick {
                     if self.job.is_none() {
@@ -1093,10 +1093,10 @@ impl eframe::App for App {
             }
             self.snapshots = data::find_snapshots(&self.set.snapshot_dir());
         }
-        if let Some((root, threads)) = snap.start {
+        if let Some((root, method, threads)) = snap.start {
             let out = newsnap::new_snapshot_path(&snap_dir, &root);
             let compress = self.set.compress;
-            self.start_create(root.clone(), threads, out.clone(), compress, Done::Load(out), trf!("Neuer Snapshot {root}", "New snapshot {root}"));
+            self.start_create(root.clone(), method, threads, out.clone(), compress, Done::Load(out), trf!("Neuer Snapshot {root}", "New snapshot {root}"));
         }
         let ch = self.prefs.ui(ctx, &mut self.set);
         if ch.look {
@@ -1119,7 +1119,7 @@ impl eframe::App for App {
                     ui.add_space(12.0);
                     if self.job.is_none() {
                         if ui.button(RichText::new(tr!("➕ Neuen Snapshot erstellen", "➕ Create new snapshot")).size(16.0)).clicked() {
-                            self.newsnap.show_dialog(self.set.threads, &self.snapshots);
+                            self.newsnap.show_dialog(self.set.scan_method, self.set.threads, &self.snapshots);
                         }
                         if !self.snapshots.is_empty() && ui.button(RichText::new(tr!("Neuesten Snapshot öffnen", "Open newest snapshot")).size(16.0)).clicked() {
                             let p = self.snapshots[0].clone();

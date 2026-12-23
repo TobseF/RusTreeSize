@@ -4,17 +4,20 @@
 //! cache (`%TEMP%\rustreesize-cache`) and opened there. A small stamp file remembers
 //! size and modification time of the archive; while both match, it is not unpacked again.
 //!
-//! New snapshots are named `.trsnp`, whether compressed (zstd) or not (SQLite); the two
-//! are told apart by content. Older `.db` and `.db.zst` files remain readable.
+//! New snapshots are named `.trsnp`, whether compressed or not (SQLite); the two are told
+//! apart by content. A compressed one is a ZIP with `info.ini`, `thumbnail.png` (see
+//! `snapinfo`) and `snapshot.db.zst`. Older `.db`, `.db.zst` and plain zstd `.trsnp` files
+//! remain readable.
 //!
-//! Format: zstd. Measured on a 1.6 GB snapshot (8.9 million entries):
+//! Database compression: zstd (stored as is inside the ZIP). Measured on a 1.6 GB snapshot (8.9 million entries):
 //! zstd level 9 → 271 MB in 2.8 s, unpacking 1.5 s; ZIP/Deflate → 349 MB in 35 s, unpacking 3.6 s.
-//! Existing `.zip` files (containing a .db) are read as well.
+//! Other `.zip` files containing a .db are read as well.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use zip::write::SimpleFileOptions;
 use std::path::{Path, PathBuf};
 
 pub const ZSTD_LEVEL: i32 = 9;
@@ -22,6 +25,8 @@ pub const ZSTD_LEVEL: i32 = 9;
 pub const EXT: &str = "trsnp";
 /// Number of unpacked snapshots kept in the cache
 const CACHE_KEEP: usize = 3;
+/// Name of the database inside a compressed snapshot
+const DB_ENTRY: &str = "snapshot.db.zst";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -191,16 +196,22 @@ pub fn materialize(src: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<PathBu
             }
             Kind::Zip => {
                 let mut z = zip::ZipArchive::new(BufReader::new(File::open(src)?)).map_err(io::Error::other)?;
-                let idx = (0..z.len())
-                    .find(|&i| z.by_index(i).map(|f| f.name().to_lowercase().ends_with(".db") || f.name().to_lowercase().ends_with(".trsnp")).unwrap_or(false))
-                    .or_else(|| (0..z.len()).find(|&i| z.by_index(i).map(|f| f.is_file()).unwrap_or(false)))
+                let names: Vec<String> = z.file_names().map(str::to_string).collect();
+                let name = names
+                    .iter()
+                    .find(|n| n.as_str() == DB_ENTRY)
+                    .or_else(|| names.iter().find(|n| n.to_lowercase().ends_with(".db") || n.to_lowercase().ends_with(".trsnp")))
+                    .or_else(|| names.iter().find(|n| !n.ends_with('/')))
                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, crate::tr!("ZIP enthält keine .db", "ZIP contains no .db")))?;
-                let f = z.by_index(idx).map_err(io::Error::other)?;
+                let f = z.by_name(name).map_err(io::Error::other)?;
+                // progress refers to the size of the entry here
                 let size = f.size().max(1);
                 let mut r = Counting { inner: f, done: 0, total: size, progress, last: 0 };
-                io::copy(&mut r, &mut w)?;
-                // progress refers to the unpacked size here
-                let _ = total;
+                if name.to_lowercase().ends_with(".zst") {
+                    zstd::stream::copy_decode(r, &mut w)?;
+                } else {
+                    io::copy(&mut r, &mut w)?;
+                }
             }
             Kind::Db => unreachable!(),
         }
@@ -214,6 +225,7 @@ pub fn materialize(src: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<PathBu
 }
 
 /// Compresses `db` to `out` (via a temporary file, so there are never partial archives).
+/// The result is a snapshot ZIP, or a bare zstd stream if `out` ends in `.zst`.
 /// Returns the size of the archive.
 pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<u64> {
     let total = std::fs::metadata(db)?.len();
@@ -224,13 +236,23 @@ pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Resul
         let r = Counting { inner: File::open(db)?, done: 0, total, progress, last: 0 };
         let mut r = BufReader::with_capacity(4 << 20, r);
         let w = BufWriter::with_capacity(4 << 20, File::create(&tmp)?);
-        let mut enc = zstd::stream::Encoder::new(w, ZSTD_LEVEL)?;
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) as u32;
-        enc.multithread(threads)?;
-        enc.include_contentsize(true)?;
-        enc.set_pledged_src_size(Some(total))?;
-        io::copy(&mut r, &mut enc)?;
-        enc.finish()?.flush()?;
+        if out.extension().map(|e| e.eq_ignore_ascii_case("zst")).unwrap_or(false) {
+            zstd_to(&mut r, w, total)?.flush()?;
+        } else {
+            let mut zip = zip::ZipWriter::new(w);
+            let deflate = SimpleFileOptions::default();
+            let stored = deflate.compression_method(zip::CompressionMethod::Stored);
+            // info and thumbnail first; a file that is no snapshot database is stored without them
+            if let Ok((ini, png)) = crate::snapinfo::describe(db) {
+                zip.start_file(crate::snapinfo::INFO_NAME, deflate)?;
+                zip.write_all(ini.as_bytes())?;
+                zip.start_file(crate::snapinfo::THUMBNAIL_NAME, stored)?;
+                zip.write_all(&png)?;
+            }
+            zip.start_file(DB_ENTRY, stored.large_file(true))?;
+            zstd_to(&mut r, &mut zip, total)?;
+            zip.finish()?.flush()?;
+        }
     }
     // replaces an existing file; `out` may also be `db` itself
     std::fs::rename(&tmp, out)?;
@@ -238,10 +260,20 @@ pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Resul
     Ok(std::fs::metadata(out)?.len())
 }
 
+fn zstd_to<W: Write>(r: &mut impl Read, w: W, total: u64) -> io::Result<W> {
+    let mut enc = zstd::stream::Encoder::new(w, ZSTD_LEVEL)?;
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) as u32;
+    enc.multithread(threads)?;
+    enc.include_contentsize(true)?;
+    enc.set_pledged_src_size(Some(total))?;
+    io::copy(r, &mut enc)?;
+    enc.finish()
+}
+
 /// After changes to the unpacked database: rewrite the archive and update the cache stamp.
 pub fn store_back(cache_db: &Path, archive: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<u64> {
     let out = if kind(archive) == Kind::Zip {
-        // ZIP becomes zstd when written back
+        // a `.zip` becomes `.trsnp` when written back
         compressed_name(archive)
     } else {
         archive.to_path_buf()

@@ -95,6 +95,16 @@ impl Prefs {
                     ui.add(egui::DragValue::new(&mut set.threads).range(1..=256));
                 });
                 ui.add_space(6.0);
+                if cfg!(windows) {
+                    let desc = tr!(
+                        "Automatisch: ganze NTFS-Laufwerke schnell über die MFT, wenn als Administrator gestartet",
+                        "Automatic: complete NTFS drives quickly via the MFT if started as administrator"
+                    );
+                    row(ui, tr!("Scan-Methode", "Scan method"), desc, |ui| {
+                        crate::newsnap::method_box(ui, "prefs_method", &mut set.scan_method, 200.0);
+                    });
+                    ui.add_space(6.0);
+                }
                 row(
                     ui,
                     tr!("Komprimiert speichern", "Save compressed"),

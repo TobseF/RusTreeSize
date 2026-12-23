@@ -4,5 +4,7 @@ pub mod db;
 pub mod i18n;
 pub mod scan;
 pub mod settings;
+pub mod snapinfo;
 pub mod snapshot;
+pub mod treemap;
 pub mod util;

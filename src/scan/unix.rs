@@ -112,6 +112,11 @@ pub fn process(
     st.links_skipped.fetch_add(links, Relaxed);
 }
 
+/// Only matters for the MFT scan, which does not exist here
+pub fn is_admin() -> bool {
+    false
+}
+
 /// SeBackupPrivilege only exists on Windows
 pub fn enable_backup_privilege() -> bool {
     false

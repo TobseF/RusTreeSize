@@ -1,7 +1,7 @@
 //! Create a complete snapshot (scan + aggregation + writing the database).
 //! Used by the CLI (`rustreesize scan`) and by the GUI (new snapshot / refresh).
 
-use crate::scan::{self, Stats};
+use crate::scan::{self, Method, Stats};
 use crate::util::*;
 use crate::{archive, db, tr, trf};
 use std::path::Path;
@@ -27,10 +27,11 @@ pub fn label_for(root: &str) -> String {
 }
 
 /// Scans `root` and writes the snapshot to `out` (+ error log `<name>.log`).
-/// With `compress` the database is built in the cache and stored compressed.
+/// With `compressed` the database is built in the cache and stored compressed.
 /// `phase` reports the current step (for progress displays).
 pub fn create(
     root: &str,
+    method: Method,
     threads: usize,
     out: &Path,
     compressed: bool,
@@ -63,7 +64,8 @@ pub fn create(
     log.line("# columns: ERROR  code  description  operation  path");
 
     phase(tr!("Scanne", "Scanning"));
-    let (recs, elapsed) = scan::scan_with(root, threads, true, &log, progress, st).map_err(|e| format!("{root}: {e}"))?;
+    let (recs, elapsed, used) = scan::scan_method(root, method, threads, &log, progress, st).map_err(|e| format!("{root}: {e}"))?;
+    log.line(&format!("# scan method: {}", used.id()));
     let secs = elapsed.as_secs_f64();
     let dirs = st.dirs.load(Relaxed);
     let files = st.files.load(Relaxed);
@@ -71,7 +73,8 @@ pub fn create(
     let links = st.links_skipped.load(Relaxed);
     if progress {
         eprintln!(
-            "Scan finished in {secs:.1}s: {} folders, {} files, {} entries/s, errors {errors}, skipped links/junctions {links}",
+            "Scan finished in {secs:.1}s (method: {}): {} folders, {} files, {} entries/s, errors {errors}, skipped links/junctions {links}",
+            used.id(),
             thousands(dirs),
             thousands(files),
             thousands(((dirs + files) as f64 / secs.max(0.001)) as u64)
@@ -88,10 +91,12 @@ pub fn create(
     let meta = vec![
         // "basis" = scanned path; this allows the snapshot to be refreshed later
         ("basis", basis.clone()),
+        ("scan_typ", crate::snapinfo::scan_type(&basis).into()),
         ("root", basis),
         ("gestartet", started),
         ("scan_sekunden", format!("{secs:.1}")),
         ("threads", threads.to_string()),
+        ("scan_methode", used.id().into()),
         ("ordner", dirs.to_string()),
         ("dateien", files.to_string()),
         ("groesse_disk", format!("{} ({})", agg.alloc[0], human(agg.alloc[0]))),
