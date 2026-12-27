@@ -1,6 +1,8 @@
 //! Read access to a rustreesize snapshot with cache (children are loaded on demand).
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use crate::names::{Foreground, Names};
+use rusqlite::{Connection, OptionalExtension};
+use rustreesize::archive::{self, Db};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -62,13 +64,15 @@ impl Children {
 
 pub struct Snapshot {
     conn: Connection,
-    /// opened database (for compressed snapshots the unpacked copy in the cache)
-    pub path: PathBuf,
+    /// opened database, for further connections
+    pub db: Db,
     /// file chosen by the user (.trsnp, .db, .db.zst, .zip)
     pub source: PathBuf,
     pub meta: Vec<(String, String)>,
     nodes: HashMap<i64, Node>,
     kids: HashMap<i64, Rc<Children>>,
+    /// for a fast search
+    pub names: Names,
 }
 
 const COLS: &str = "id, parent, name, is_dir, alloc, size, files, dirs, mtime, newest, path, links, dup, attrs";
@@ -93,13 +97,11 @@ pub fn row(r: &rusqlite::Row) -> rusqlite::Result<Node> {
 }
 
 impl Snapshot {
-    /// Opens a snapshot. Compressed ones must be unpacked first (archive::materialize).
-    pub fn open(source: &Path) -> Result<Self, String> {
-        let path = &rustreesize::archive::ready_path(source)
+    /// Opens a snapshot. If `archive::ready` finds no database, it must be unpacked first (`archive::materialize`).
+    pub fn open(source: &Path, disk_cache: bool) -> Result<Self, String> {
+        let db = archive::ready(source, disk_cache)
             .ok_or_else(|| format!("{}: {}", source.display(), rustreesize::tr!("noch nicht entpackt", "not unpacked yet")))?;
-        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let _ = conn.execute_batch("PRAGMA mmap_size=4294967296; PRAGMA cache_size=-200000;");
+        let conn = db.open().map_err(|e| format!("{}: {e}", source.display()))?;
         // check that this is a snapshot with hardlink columns
         conn.query_row("SELECT links, dup FROM entries WHERE id=0", [], |_| Ok(()))
             .map_err(|e| rustreesize::trf!("Kein gültiger rustreesize-Snapshot (bitte neu scannen): {e}", "Not a valid rustreesize snapshot (please rescan): {e}"))?;
@@ -109,18 +111,24 @@ impl Snapshot {
                 meta = rows.flatten().collect();
             }
         }
-        Ok(Snapshot { conn, path: path.to_path_buf(), source: source.to_path_buf(), meta, nodes: HashMap::new(), kids: HashMap::new() })
+        Ok(Snapshot { conn, db, source: source.to_path_buf(), meta, nodes: HashMap::new(), kids: HashMap::new(), names: Names::Off })
     }
 
     /// Drop all caches after changes to the database (rescan, delete)
     pub fn invalidate(&mut self) {
         self.nodes.clear();
         self.kids.clear();
+        self.names = Names::Off;
         if let Ok(mut st) = self.conn.prepare("SELECT key, value FROM meta ORDER BY rowid") {
             if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                 self.meta = rows.flatten().collect();
             }
         }
+    }
+
+    /// Loads or drops the names for the search, see [`Names::update`]
+    pub fn update_names(&mut self, wanted: bool) {
+        self.names.update(&self.db, wanted);
     }
 
     /// Folder ID for a path (exact match, otherwise case insensitive)
@@ -152,6 +160,7 @@ impl Snapshot {
         if let Some(n) = self.nodes.get(&id) {
             return Some(n.clone());
         }
+        let _first = Foreground::begin();
         let n = self
             .conn
             .query_row(&format!("SELECT {COLS} FROM entries WHERE id=?1"), [id], row)
@@ -166,6 +175,7 @@ impl Snapshot {
         if let Some(c) = self.kids.get(&id) {
             return c.clone();
         }
+        let _first = Foreground::begin();
         let parent_alloc = self.node(id).map(|n| n.alloc).unwrap_or(0);
         let mut items: Vec<Node> = Vec::new();
         if let Ok(mut st) = self
@@ -240,7 +250,7 @@ pub fn find_snapshots(snapshot_dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for d in dirs {
-        for (t, p) in rustreesize::archive::list_dir(&d) {
+        for (t, p) in archive::list_dir(&d) {
             let canon = std::fs::canonicalize(&p).unwrap_or(p.clone());
             if seen.insert(canon) {
                 out.push((t, p));

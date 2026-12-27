@@ -30,27 +30,32 @@ clean them up. You can open the snapshot again later, even if the drive is not c
 
 ## Download
 
-| System | Installer | Portable (unzip and run) |
-|---|---|---|
-| **Windows** (x86_64) | [⬇ Setup (.exe)][win-setup] | [⬇ ZIP][win-portable] |
-| **Linux** (x86_64) | [⬇ Debian/Ubuntu package (.deb)][linux-deb] | [⬇ ZIP][linux-portable] |
+| System               | Installer                                   | Portable (unzip and run) |
+| -------------------- | ------------------------------------------- | ------------------------ |
+| **Windows** (x86_64) | [⬇ Setup (.exe)][win-setup]                 | [⬇ ZIP][win-portable]    |
+| **Linux** (x86_64)   | [⬇ Debian/Ubuntu package (.deb)][linux-deb] | [⬇ ZIP][linux-portable]  |
 
 All versions: [Releases][releases]
 
 <!-- For every release: change the version here (twice per link). -->
+
 [releases]: https://github.com/TobseF/RusTreeSize/releases
+
 [win-setup]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize-0.1.0-windows-x86_64-setup.exe
+
 [win-portable]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize-0.1.0-windows-x86_64-portable.zip
+
 [linux-deb]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize_0.1.0_amd64.deb
+
 [linux-portable]: https://github.com/TobseF/RusTreeSize/releases/download/v0.1.0/rustreesize-0.1.0-linux-x86_64-portable.zip
 
 ## Features
 
 - ⚡ **Fast**: scans in parallel; 8.9 million entries on an NVMe drive took 51 seconds, plus 1–2 minutes to build the snapshot ([details](#scanning))
 - 🗺 **Three views**: nested tiles, sunburst and a classic explorer with a sortable table
-- 🔍 **Search**: wildcards, filters for type, folder and minimum size
+- 🔍 **Search**: wildcards, regular expressions, filters for type, folder and minimum size; under 0.1 s for 9 million entries
 - 🗑 **Safe cleanup**: collect files and folders first, then move them to the recycle bin after a confirmation
-- 📸 **Snapshots**: one file per scan, compressed to about 1/6 of its size
+- 📸 **Snapshots**: one file per scan, compressed to about 1/5 of its size
 - 🔗 **Honest numbers**: shows the space really used on disk and counts hardlinks only once
 - 🎨 **Seven themes**, dark and light, in English and German
 - 💼 **Portable**: runs without installation and keeps its settings in its own folder
@@ -106,6 +111,9 @@ moved to the recycle bin before you confirm.
 **Windows:** the programs are not code-signed, so SmartScreen may warn on first start. For the most complete
 result, run the scan as administrator; otherwise protected folders are skipped.
 
+The Windows installer can add **RusTreeSize Scan** to the right-click menu of folders and drives (optional,
+selected by default). On Windows 11 it is under "Show more options".
+
 **Linux:** needs glibc 2.36 or newer (Debian 12, Ubuntu 24.04 or later). Install the package with
 `sudo apt install ./rustreesize_<version>_amd64.deb`.
 
@@ -113,10 +121,13 @@ The portable variants contain a `rustreesize.ini`, so settings and snapshots sta
 The installed variants use `%USERPROFILE%\.rustreesize\` (Windows) or `~/.rustreesize/` (Linux).
 
 ## Using the app
+
 ```powershell
 .\rustreesize-gui.exe                     # opens the newest snapshot
 .\rustreesize-gui.exe snapshots\C_....trsnp  # a specific snapshot
+.\rustreesize-gui.exe --scan D:\Photos       # scans the folder into a new snapshot
 ```
+
 - **Tiles** (nested treemap), **Sunburst**, **Explorer** (tree + sortable detail table)
 - Click = zoom in, Backspace = one level up, mouse back/forward buttons (or Alt+←/→) = history, breadcrumbs at the top
 - Right-click (everywhere): Zoom in · Open · Show in file manager · Copy path · Rescan · Collect for deletion
@@ -131,33 +142,41 @@ The installed variants use `%USERPROFILE%\.rustreesize\` (Windows) or `~/.rustre
 - Top right: 📂 open snapshot file, 🗄 compress the loaded snapshot, ⚙ settings
 
 ### Snapshots in the GUI
+
 - **➕ New snapshot**: dialog with all drives or mount points (usage, free space) or any folder (text field or "Browse …"), adjustable number of threads; shows the free space at the storage location. Runs in the background, then the new snapshot is loaded.
 - **⟲ Refresh**: rescans the base path stored in the snapshot (`meta.basis`, `meta.root` in older snapshots) completely and replaces the file; your current position is kept.
 
 ### Search
+
 - Search field at the top (Ctrl+F), Enter starts; the "🔍 Search" tab shows the hits as a file list like in the explorer view, with a "Location" column
 - `*` and `?` as wildcards, otherwise "name contains"; filters: all/files/folders, only in the current folder, minimum size
+- "Regex": the search text is a [regular expression](https://docs.rs/regex/latest/regex/#syntax), e.g. `^IMG_\d{4}\.jpe?g$`. Upper and lower case are always ignored.
 - Double-click: open a folder or show the file highlighted in the explorer tab; right-click: context menu
-- Duration: ~4 s over 9 million entries, usually < 0.1 s when limited to one folder (max. 5000 hits, largest first)
+- Duration for 9 million entries: 0.02–0.09 s with "Speed up search", otherwise about 1 s, and much longer if the snapshot has to be read from the drive first (max. 5000 hits, largest first)
+- "Speed up search" (setting, on by default) keeps all names of the open snapshot in RAM, about 60 MB per million entries. They are loaded in the background with low priority, after the snapshot is on the screen, and every other query goes first. Until then the search reads the database.
 
 ## Settings (`rustreesize.ini`)
+
 RusTreeSize looks **next to the executable** first (portable mode, takes precedence), otherwise in
 `%USERPROFILE%\.rustreesize\rustreesize.ini` or `~/.rustreesize/rustreesize.ini` (created on the first start of the GUI).
 In the GUI under ⚙: theme (Hazelnut, Midnight Neon, Autumn Forest, Dracula, Nordic, Sunset, Paper),
 language (Automatic/Deutsch/English; automatic = system language), snapshot folder, scan threads,
-save compressed, hatch hidden folders/files, clear cache, "Make portable".
-The command line tool uses snapshot folder, threads and compression from the same file as defaults.
+save compressed, disk cache, hatch hidden folders/files, speed up search, clear cache, "Make portable".
+The command line tool uses snapshot folder, threads, compression and disk cache from the same file as defaults.
 
 ## Command line
+
 The command line tool speaks English. The examples use Windows syntax; on Linux, write `rustreesize` or
 `./rustreesize` and Linux paths.
 
 ### Scanning
+
 ```powershell
 .\rustreesize.exe scan C:\ -t 32          # snapshot to .\snapshots\C_<date>.trsnp, errors in .log
 .\rustreesize.exe bench C:\Windows        # find the best number of threads
 .\rustreesize.exe scan E:\ -m mft          # read the NTFS file table (administrator console)
 ```
+
 In an **administrator console**, SeBackupPrivilege is enabled, so there are hardly any "access denied" errors.
 Locked folders are recorded in the `.log` file and the scan continues.
 
@@ -165,6 +184,7 @@ Benchmark (Windows, Ryzen 7950X3D, NVMe, 2026-12-19): plateau of ~200k entries/s
 full C: scan (8.9 million entries) in 51 s, building the database ~1–2 min, database 1.6 GB.
 
 #### Scan methods (Windows)
+
 `-m auto|folders|mft`, in the GUI under "Options" of the new snapshot and in the settings:
 
 - `folders` lists folder by folder. Works everywhere.
@@ -173,14 +193,14 @@ full C: scan (8.9 million entries) in 51 s, building the database ~1–2 min, da
 - `auto` (default) uses `mft` for complete NTFS drives if started as administrator, otherwise `folders`.
   Rescanning a folder in the GUI always uses `folders`.
 
-| Drive (2026-12-23) | Entries | `folders` | `mft` |
-|---|---|---|---|
-| 0.8 TB partition, hard disk | 55k | 12.8 s | 1.0 s |
-| 4.6 TB partition, hard disk | 175k | 35 s | 1.6 s |
-| 4.6 TB partition, hard disk | 1.1 million | 292 s | 13 s |
-| 20 TB, hard disk | 2.1 million | 420 s | 12 s |
-| 1 TB, NVMe | 123k | 0.4 s | 0.2 s |
-| 4 TB, NVMe, file table in the Windows cache | 9.2 million | 27–48 s | 5–16 s |
+| Drive (2026-12-23)                          | Entries     | `folders` | `mft`  |
+| ------------------------------------------- | ----------- | --------- | ------ |
+| 0.8 TB partition, hard disk                 | 55k         | 12.8 s    | 1.0 s  |
+| 4.6 TB partition, hard disk                 | 175k        | 35 s      | 1.6 s  |
+| 4.6 TB partition, hard disk                 | 1.1 million | 292 s     | 13 s   |
+| 20 TB, hard disk                            | 2.1 million | 420 s     | 12 s   |
+| 1 TB, NVMe                                  | 123k        | 0.4 s     | 0.2 s  |
+| 4 TB, NVMe, file table in the Windows cache | 9.2 million | 27–48 s   | 5–16 s |
 
 Only the scan without building the database, one run each except for the last row. `mft` reads the whole file
 table (1 KB per file, 9 GB in the last row), so the drive's sequential speed is the limit if it is not cached:
@@ -193,6 +213,7 @@ If the direct read fails with "not supported" (error 50), start RusTreeSize from
 was seen in programs started by a sandboxed app. `auto` lists the folders then and notes the reason in the `.log` file.
 
 ### Queries (without -d: newest snapshot)
+
 ```powershell
 .\rustreesize.exe ls C:\Users\user          # one level, sorted by size
 .\rustreesize.exe ls 6789 -s alt             # continue by ID, oldest first
@@ -203,39 +224,60 @@ was seen in programs started by a sandboxed app. `auto` lists the folders then a
 .\rustreesize.exe dupes --min-gb 2           # possible duplicates (same size)
 .\rustreesize.exe sql "SELECT ..."           # tables: entries, meta
 ```
+
 Columns: **Size** = space used on disk, **Data** = logical file size.
 Folder values are recursive. `newest` = most recent change in the subtree.
 
 ### Compressed snapshots
+
 ```powershell
 .\rustreesize.exe scan C:\ --compress        # writes a compressed C_<date>.trsnp (default according to rustreesize.ini)
-.\rustreesize.exe compress snapshots\X.db     # X.db → X.trsnp (the original becomes the cache, --keep keeps it)
+.\rustreesize.exe compress snapshots\X.db     # X.db → X.trsnp (the original is removed, --keep keeps it)
 .\rustreesize.exe decompress snapshots\X.trsnp   # unpacks in place
 .\rustreesize.exe -d snapshots\X.trsnp ls C:\Users    # -d also reads older .db, .db.zst and .zip
 ```
+
 Snapshots are named `.trsnp`, compressed or not (detected by content). The Windows installer and the
 .deb associate `.trsnp` with the GUI.
 
 A compressed snapshot is a ZIP archive:
 
-| File | Content |
-|---|---|
-| `info.ini` | `date` of the scan, `type` (`drive` or `folder`), scanned `path`, number of `files` and `folders` |
-| `thumbnail.png` | the tile view without labels (theme Hazelnut) |
-| `snapshot.db.zst` | the SQLite database |
+| File              | Content                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------- |
+| `info.ini`        | `date` of the scan, `type` (`drive` or `folder`), scanned `path`, number of `files` and `folders` |
+| `thumbnail.png`   | the tile view without labels (theme Hazelnut)                                                     |
+| `snapshot.db.zst` | the SQLite database                                                                               |
 
 The Windows installer also registers a thumbnail handler (`rustreesize_thumbs.dll`), so Explorer shows the
 tile view instead of the file icon. The portable version does not register anything. Uncompressed snapshots
 and ones written by earlier versions keep the icon until they are rescanned.
 
-Format: **zstd level 9**. Measured on the 1.6 GB snapshot: zstd 258 MB in 2.7 s (unpacking 1.6 s),
-ZIP/Deflate 342–349 MB in 35 s (unpacking 3.6 s). SQLite needs random access, so an archive is unpacked
-once into `rustreesize-cache` in the temp folder (`%TEMP%` or `/tmp`). The cached copy is reused as long as
-the archive does not change (the 3 most recently used ones are kept). Changes made in the GUI (rescan,
-delete) rewrite the archive, including `info.ini` and the thumbnail. Older zstd snapshots and `.zip` files
-(containing a .db) can be read.
+Format: **zstd level 9** in independent 64 KB chunks with a table of contents (the official
+[seekable format](https://github.com/facebook/zstd/tree/dev/contrib/seekable_format), so other zstd programs can
+unpack it). SQLite reads it **directly**: only the chunks that are needed are decompressed, and nothing is
+unpacked to the drive. Measured on a snapshot with 9 million entries (1.7 GB, NVMe drive):
+
+|                                 | Read directly (default) | With disk cache               |
+| ------------------------------- | ----------------------- | ----------------------------- |
+| First opening (`info`)          | 0.05 s                  | 1.7 s, afterwards 0.05 s      |
+| RAM of the GUI after opening    | 30–45 MB more           |                               |
+| Space in the temp folder        | none                    | 1.7 GB per snapshot           |
+| Size of the snapshot            | 334 MB                  | 334 MB                        |
+
+"Disk cache (saves RAM)" in the settings (`disk_cache=true`) unpacks a snapshot once into `rustreesize-cache` in
+the temp folder (`%TEMP%` or `/tmp`) instead. The copy is reused as long as the snapshot does not change, and the 3
+most recently used ones are kept. The setting applies from the next opening.
+
+Without the disk cache the temp folder is only used in these cases:
+
+- While a snapshot is created or changed (rescan, delete). The file is deleted afterwards.
+- For compressed snapshots of earlier versions and `.zip` files containing a .db: they cannot be read directly and
+  are unpacked like with the disk cache. "⟲ Refresh", rescan and delete write them in the new format.
+
+[`bench/snapshot-read`](bench/snapshot-read/README.md) compares other algorithms, levels and chunk sizes.
 
 ## Known limitations
+
 - Hardlinks are detected by file ID (NTFS) or inode and counted only once (`dup=1` = additional name).
   Hardlinks to files outside the scanned folder count fully there.
 - Junctions and symlinks are not followed (counted as skipped links).
@@ -247,11 +289,13 @@ delete) rewrite the archive, including `info.ini` and the thumbnail. Older zstd 
 ## Development
 
 ### Building
+
 ```sh
 cargo build --release --workspace   # output in target/release
 ```
 
 Release packages are built on Linux (Windows is cross-compiled with MinGW and packaged with NSIS):
+
 ```sh
 docker build -t rustreesize-build packaging
 docker run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/tmp/target rustreesize-build \
@@ -259,6 +303,7 @@ docker run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/tmp/target rustreesi
 ```
 
 ### CI and releases
+
 [`.github/workflows/build.yml`](.github/workflows/build.yml) builds all four files on every push to `main` and
 for pull requests; they are attached to the run as artifacts. To publish a release:
 
@@ -269,3 +314,5 @@ for pull requests; they are attached to the run as artifacts. To publish a relea
 
 The workflow then creates the GitHub release with all four files. The build fails if the tag does not match the
 version in `Cargo.toml`. Do not create the release for that tag by hand beforehand, or the last step fails.
+
+

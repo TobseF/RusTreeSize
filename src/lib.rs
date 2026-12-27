@@ -1,5 +1,6 @@
 //! rustreesize as a library: scanner and snapshot writer (used by CLI and GUI).
 pub mod archive;
+pub mod blocks;
 pub mod db;
 pub mod i18n;
 pub mod scan;

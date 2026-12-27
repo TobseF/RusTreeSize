@@ -1,0 +1,24 @@
+[package]
+name = "snapshot-read-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Compares ways to read a compressed snapshot without unpacking it to the temp folder (Windows)"
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = { version = "0.13", features = ["zstdmt", "zdict_builder"] }
+zip = { version = "2", default-features = false }
+lz4 = "1"
+libdeflater = "1"
+rayon = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# not part of the main workspace: extra dependencies, not needed for the program
+[workspace]

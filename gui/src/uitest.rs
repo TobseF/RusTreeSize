@@ -5,7 +5,8 @@
 use crate::data::Snapshot;
 use crate::host::Host;
 use crate::newsnap::{Dialog, Drive};
-use crate::{palette, sunburst, treemap};
+use crate::search::Options;
+use crate::{explorer, menu, palette, pathbar, sunburst, treemap};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
@@ -73,7 +74,7 @@ impl Tree {
         let agg = rustreesize::db::aggregate(&self.0);
         let meta = [("basis", self.0[0].name.to_string()), ("gestartet", "2025-06-15 12:00:00".to_string())];
         rustreesize::db::write(&db, &self.0, &agg, &meta).unwrap();
-        (Snapshot::open(&db).unwrap(), dir)
+        (Snapshot::open(&db, false).unwrap(), dir)
     }
 }
 
@@ -525,4 +526,200 @@ fn all_symbols_are_in_the_fonts() {
         }
     }
     assert!(missing.is_empty(), "not in the fonts:\n{}", missing.join("\n"));
+}
+
+// ---------- Search ----------
+
+#[test]
+fn search_options() {
+    let _look = set_look("hazelnut", "en");
+    let mut h = Harness::builder().with_size([900.0, 120.0]).build_state(
+        |ctx, (o, changes): &mut (Options, u32)| {
+            egui::CentralPanel::default().show(ctx, |ui| *changes += u32::from(o.ui(ui, "C:\\Users", false).1));
+        },
+        (Options::default(), 0),
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    h.get_by_label("* and ? as wildcards, otherwise “contains”");
+    assert_eq!(h.state().1, 0);
+    h.get_by_label("Folders").simulate_click();
+    h.run();
+    assert_eq!(h.state().1, 1, "a new type has to search again");
+    h.get_by_label("All").simulate_click();
+    h.run();
+    assert_eq!(h.state().1, 2);
+    // the tooltip covers the checkbox in its first frame, so move there before the click
+    h.get_by_label("Regex").hover();
+    h.run();
+    h.get_by_label("Regex").simulate_click();
+    h.run();
+    assert!(h.state().0.regex);
+    assert_eq!(h.state().1, 3);
+    h.get_by_label("^ and $ for start and end, otherwise “contains”");
+    h.input_mut().events.push(Event::PointerGone);
+    h.run();
+    check(&mut h, "search/options_regex");
+}
+
+#[test]
+fn search_field_shows_that_enter_is_needed() {
+    let _look = set_look("hazelnut", "en");
+    // (text, searched text, search while typing)
+    let mut h = Harness::builder().with_size([260.0, 40.0]).build_state(
+        |ctx, (text, searched, live): &mut (String, String, bool)| {
+            egui::CentralPanel::default().show(ctx, |ui| crate::search::field(ui, text, searched, *live));
+        },
+        (String::new(), String::new(), false),
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    let hint = "Press Enter to search";
+    assert!(h.query_by_label(hint).is_none(), "nothing to search");
+    h.state_mut().0 = "holiday photos of the last summer".into();
+    h.run();
+    h.get_by_label(hint);
+    check(&mut h, "search/field_enter");
+    h.state_mut().1 = h.state().0.clone();
+    h.run();
+    assert!(h.query_by_label(hint).is_none(), "already searched");
+    h.state_mut().0.push('!');
+    h.run();
+    h.get_by_label(hint);
+    h.state_mut().2 = true;
+    h.run();
+    assert!(h.query_by_label(hint).is_none(), "searches while typing");
+}
+
+#[test]
+fn explorer_double_and_middle_click_on_a_file() {
+    let _look = set_look("hazelnut", "en");
+    let mut tree = Tree::new("C:\\");
+    let file = i64::from(tree.file(0, "notes.txt", MB));
+    let (snap, _dir) = tree.open();
+    let mut h = Harness::builder().with_size([900.0, 120.0]).build_state(
+        |ctx, (snap, st, seen): &mut (Snapshot, explorer::State, Vec<(&'static str, i64)>)| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut m = menu::Ctx { busy: false, collected: Default::default(), out: Vec::new() };
+                match explorer::table(ui, snap, st, 0, &mut m) {
+                    explorer::Action::File(id) => seen.push(("file", id)),
+                    explorer::Action::Reveal(id) => seen.push(("reveal", id)),
+                    _ => {}
+                }
+            });
+        },
+        (snap, explorer::State::default(), Vec::new()),
+    );
+    h.run();
+    h.get_by_label("🗋 notes.txt").hover();
+    h.run();
+    let pos = h.ctx.input(|i| i.pointer.latest_pos()).unwrap();
+    let button = |button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE };
+    for pressed in [true, false, true, false] {
+        h.input_mut().events.push(button(PointerButton::Primary, pressed));
+    }
+    h.run();
+    assert_eq!(h.state().2, [("file", file)]);
+    for pressed in [true, false] {
+        h.input_mut().events.push(button(PointerButton::Middle, pressed));
+        h.step();
+    }
+    h.run();
+    assert_eq!(h.state().2, [("file", file), ("reveal", file)]);
+}
+
+#[test]
+fn path_bar_hover_and_click() {
+    let _look = set_look("hazelnut", "en");
+    let mut h = Harness::builder().with_size([260.0, 40.0]).build_state(
+        |ctx, clicked: &mut Vec<usize>| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let names = ["C:\\", "Users", "anna"].map(String::from);
+                ui.horizontal(|ui| clicked.extend(pathbar::show(ui, &names)));
+            });
+        },
+        Vec::new(),
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    h.get_by_label("Users").hover();
+    h.run();
+    check(&mut h, "pathbar/hover");
+    h.get_by_label("Users").simulate_click();
+    h.run();
+    // the current folder is no link
+    h.get_by_label("anna").simulate_click();
+    h.run();
+    assert_eq!(*h.state(), [1]);
+}
+
+#[test]
+fn side_list_hover_opens_the_folder_and_click_hits_the_whole_row() {
+    let _look = set_look("hazelnut", "en");
+    let mut h = Harness::builder().with_size([320.0, 90.0]).build_state(
+        |ctx, clicked: &mut Vec<&'static str>| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let col = palette::ring(palette::hue_for(0, 2), 0, true);
+                for (name, is_dir) in [("Users", true), ("a very long file name that certainly does not fit into the side panel.mkv", false), ("Windows", true)] {
+                    if crate::sidelist::row(ui, name, is_dir, false, 3 * GB, col).clicked() {
+                        clicked.push(name);
+                    }
+                }
+            });
+        },
+        Vec::new(),
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    // far right of the name, where only the row itself is
+    let pos = egui::pos2(230.0, 17.0);
+    h.input_mut().events.push(Event::PointerMoved(pos));
+    h.run();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default);
+    check(&mut h, "sidelist/hover");
+    // on the name itself, which must not swallow the click or show a text cursor
+    let pos = egui::pos2(60.0, 17.0);
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for e in [Event::PointerMoved(pos), button(true), button(false)] {
+        h.input_mut().events.push(e);
+        h.step();
+    }
+    h.run();
+    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default);
+    assert_eq!(h.state(), &["Users"]);
+}
+
+// ---------- Settings ----------
+
+#[test]
+fn settings_disk_cache_is_saved() {
+    // the dialog shows the path, so it has to be the same in every run
+    let file = std::env::temp_dir().join("rustreesize-uitest.ini");
+    for (lang, label, image) in [("de", "Festplatten-Cache", "settings/german"), ("en", "Disk cache", "settings/english")] {
+        let _look = set_look("hazelnut", lang);
+        let mut set = rustreesize::settings::Settings::load();
+        // fixed values instead of the ones of this machine; only this file is written
+        set.file.clone_from(&file);
+        (set.language, set.theme, set.threads, set.portable) = (lang.into(), "hazelnut".into(), 16, true);
+        (set.compress, set.disk_cache, set.hatch_hidden, set.search_in_ram) = (true, false, true, true);
+        set.snapshot_dir = "snapshots".into();
+        // not `show()`, which reads the size of the real cache
+        let mut prefs = crate::prefs::Prefs::default();
+        prefs.open = true;
+        let mut h = Harness::builder().with_size([960.0, 900.0]).build_state(
+            |ctx, (prefs, set): &mut (crate::prefs::Prefs, rustreesize::settings::Settings)| {
+                prefs.ui(ctx, set);
+            },
+            (prefs, set),
+        );
+        palette::apply(&h.ctx);
+        h.run();
+        h.get_by_label(label).simulate_click();
+        h.run();
+        assert!(h.state().1.disk_cache);
+        let ini = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(ini.contains("disk_cache=true"), "{ini}");
+        check(&mut h, image);
+    }
 }

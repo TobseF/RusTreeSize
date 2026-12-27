@@ -1,14 +1,9 @@
 //! Queries on a snapshot. Output is deliberately compact (at most n rows).
 
 use rustreesize::util::*;
-use rusqlite::{types::Value, Connection, OpenFlags, OptionalExtension};
-use std::path::Path;
+use rusqlite::{types::Value, Connection, OptionalExtension};
 
 pub type R<T> = Result<T, Box<dyn std::error::Error>>;
-
-pub fn open(path: &Path) -> R<Connection> {
-    Ok(Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
-}
 
 struct Row {
     id: i64,
@@ -256,13 +251,16 @@ pub fn ext(c: &Connection, n: usize, under: Option<&str>) -> R<()> {
         let id = resolve(c, Some(u))?;
         filter = under_clause(c, id, &mut args)?;
     }
+    // Nearly every row is needed: reading the table in order is faster than jumping around in it for
+    // every index entry, by far if the chunks of a compressed snapshot have to be decompressed for that.
+    let from = if filter.is_empty() { "entries NOT INDEXED" } else { "entries" };
     let total: i64 = c.query_row(
         &format!("SELECT COALESCE(SUM(alloc),0) FROM entries WHERE is_dir=0 AND dup=0{filter}"),
         rusqlite::params_from_iter(args.iter()),
         |r| r.get(0),
     )?;
     let sql = format!(
-        "SELECT COALESCE(ext,'(none)'), COUNT(*), SUM(alloc), SUM(size) FROM entries
+        "SELECT COALESCE(ext,'(none)'), COUNT(*), SUM(alloc), SUM(size) FROM {from}
          WHERE is_dir=0 AND dup=0{filter} GROUP BY ext ORDER BY 3 DESC LIMIT {n}"
     );
     let mut st = c.prepare(&sql)?;
@@ -314,8 +312,9 @@ pub fn find(c: &Connection, pattern: &str, n: usize, dirs_only: bool) -> R<()> {
 pub fn dupes(c: &Connection, min_gb: f64, n: usize, same_name: bool) -> R<()> {
     let min = (min_gb * 1073741824.0) as i64;
     let key = if same_name { "size, name COLLATE NOCASE" } else { "size" };
+    // in order, see `ext`
     let sql = format!(
-        "SELECT size, COUNT(*) k, group_concat(id) FROM entries
+        "SELECT size, COUNT(*) k, group_concat(id) FROM entries NOT INDEXED
          WHERE is_dir=0 AND dup=0 AND size>=?1 GROUP BY {key} HAVING k>1
          ORDER BY (k-1)*MAX(alloc) DESC LIMIT {n}"
     );

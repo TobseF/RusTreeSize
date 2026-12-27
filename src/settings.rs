@@ -20,8 +20,12 @@ pub struct Settings {
     pub scan_method: Method,
     /// save new snapshots zstd-compressed
     pub compress: bool,
+    /// unpack compressed snapshots to the temp folder instead of reading them directly; saves RAM
+    pub disk_cache: bool,
     /// show hidden folders/files hatched
     pub hatch_hidden: bool,
+    /// keep the names of the open snapshot in RAM for a fast search
+    pub search_in_ram: bool,
     /// location of the INI file
     pub file: PathBuf,
     /// is the INI next to the exe?
@@ -65,7 +69,9 @@ impl Settings {
             threads: default_threads(),
             scan_method: Method::Auto,
             compress: true,
+            disk_cache: false,
             hatch_hidden: true,
+            search_in_ram: true,
             file,
             portable,
         }
@@ -111,7 +117,9 @@ impl Settings {
                 }
                 "scan_method" => self.scan_method = Method::parse(v).unwrap_or_default(),
                 "compress" => self.compress = flag(v),
+                "disk_cache" => self.disk_cache = flag(v),
                 "hatch_hidden" => self.hatch_hidden = flag(v),
+                "search_in_ram" => self.search_in_ram = flag(v),
                 _ => {}
             }
         }
@@ -133,8 +141,12 @@ impl Settings {
              scan_method={}\n\
              ; save new snapshots zstd-compressed\n\
              compress={}\n\
-             hatch_hidden={}\n",
-            self.language, self.theme, self.snapshot_dir, self.threads, self.scan_method.id(), self.compress, self.hatch_hidden
+             ; unpack compressed snapshots to the temp folder instead of reading them directly (saves RAM)\n\
+             disk_cache={}\n\
+             hatch_hidden={}\n\
+             ; keep the names of the open snapshot in RAM for a fast search (about 60 MB per million entries)\n\
+             search_in_ram={}\n",
+            self.language, self.theme, self.snapshot_dir, self.threads, self.scan_method.id(), self.compress, self.disk_cache, self.hatch_hidden, self.search_in_ram
         )
     }
 
@@ -170,5 +182,22 @@ impl Settings {
             self.snapshot_dir = abs.display().to_string();
         }
         self.save()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_values_are_read_again() {
+        let mut a = Settings::defaults("x.ini".into(), true);
+        assert!(!a.disk_cache);
+        a.disk_cache = true;
+        a.compress = false;
+        a.theme = "paper".into();
+        let mut b = Settings::defaults("x.ini".into(), true);
+        b.parse(&a.render());
+        assert_eq!(a, b);
     }
 }

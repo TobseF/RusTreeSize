@@ -27,7 +27,8 @@ pub fn label_for(root: &str) -> String {
 }
 
 /// Scans `root` and writes the snapshot to `out` (+ error log `<name>.log`).
-/// With `compressed` the database is built in the cache and stored compressed.
+/// With `compressed` the database is built in the temp folder and stored compressed;
+/// with `disk_cache` it stays there, so that it does not have to be unpacked for opening.
 /// `phase` reports the current step (for progress displays).
 pub fn create(
     root: &str,
@@ -35,6 +36,7 @@ pub fn create(
     threads: usize,
     out: &Path,
     compressed: bool,
+    disk_cache: bool,
     st: &Stats,
     progress: bool,
     phase: &dyn Fn(&str),
@@ -110,10 +112,13 @@ pub fn create(
     ];
     phase(tr!("Schreibe Datenbank", "Writing database"));
     let t = std::time::Instant::now();
-    let db_path = if compressed {
-        archive::prepare_cache(out).map_err(|e| format!("{}: {e}", archive::cache_dir().display()))?
-    } else {
-        out.to_path_buf()
+    let cache_error = |e: std::io::Error| format!("{}: {e}", archive::cache_dir().display());
+    // deleted at the end
+    let work = if compressed && !disk_cache { Some(archive::WorkFile::new(out).map_err(cache_error)?) } else { None };
+    let db_path = match &work {
+        Some(w) => w.path().to_path_buf(),
+        None if compressed => archive::prepare_cache(out).map_err(cache_error)?,
+        None => out.to_path_buf(),
     };
     db::write(&db_path, &recs, &agg, &meta).map_err(|e| format!("{}: {e}", db_path.display()))?;
     let raw = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
@@ -123,7 +128,9 @@ pub fn create(
             eprintln!("  Compressing (zstd {}) …", archive::ZSTD_LEVEL);
         }
         archive::compress(&db_path, out, &|_, _| {}).map_err(|e| format!("{}: {e}", out.display()))?;
-        archive::mark_cached(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        if disk_cache {
+            archive::mark_cached(out).map_err(|e| format!("{}: {e}", out.display()))?;
+        }
     }
     let mb = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
     let db_info = if compressed { format!("{} ➡ {}", human(raw), human(mb)) } else { human(mb) };

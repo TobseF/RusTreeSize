@@ -11,6 +11,7 @@ pub enum Cmd {
     Open(i64),
     Reveal(i64),
     Copy(i64),
+    CopyName(i64),
     Rescan(i64),
     Collect(i64),
 }
@@ -46,6 +47,7 @@ pub fn items(ui: &mut egui::Ui, snap: &mut Snapshot, id: i64, m: &mut Ctx) {
     pick(ui, true, tr!("🗋  Öffnen", "🗋  Open"), Cmd::Open(id));
     pick(ui, true, tr!("🗀  Im Dateimanager zeigen", "🗀  Show in file manager"), Cmd::Reveal(id));
     pick(ui, true, tr!("📋  Pfad kopieren", "📋  Copy path"), Cmd::Copy(id));
+    pick(ui, true, tr!("📋  Dateinamen kopieren", "📋  Copy file name"), Cmd::CopyName(id));
     let rescan_text = if n.is_dir { tr!("⟳  Erneut scannen", "⟳  Rescan") } else { tr!("⟳  Ordner erneut scannen", "⟳  Rescan folder") };
     pick(ui, !m.busy, rescan_text, Cmd::Rescan(id));
     let collect_text = if m.collected.contains(&id) {

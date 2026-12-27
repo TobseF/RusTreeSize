@@ -310,13 +310,12 @@ fn last_scan(root: &str, snapshots: &[PathBuf]) -> Option<LastScan> {
             // otherwise "C" would also match "C_Users_…"
             let mut day = day_number(stamp)?;
             let mut stats = None;
-            if archive::ready_path(p).is_some() {
-                if let Ok(s) = data::Snapshot::open(p) {
-                    day = s.meta("gestartet").and_then(day_number).unwrap_or(day);
-                    let num = |k: &str| s.meta(k).and_then(|v| v.parse::<f64>().ok());
-                    if let (Some(d), Some(f), Some(sec)) = (num("ordner"), num("dateien"), num("scan_sekunden")) {
-                        stats = Some(((d + f) as u64, sec));
-                    }
+            // fails if it had to be unpacked first
+            if let Ok(s) = data::Snapshot::open(p, false) {
+                day = s.meta("gestartet").and_then(day_number).unwrap_or(day);
+                let num = |k: &str| s.meta(k).and_then(|v| v.parse::<f64>().ok());
+                if let (Some(d), Some(f), Some(sec)) = (num("ordner"), num("dateien"), num("scan_sekunden")) {
+                    stats = Some(((d + f) as u64, sec));
                 }
             }
             Some(LastScan { day, stats: stats.or_else(|| log_stats(p)) })

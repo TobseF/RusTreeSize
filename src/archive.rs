@@ -1,24 +1,30 @@
 //! Compressed snapshots.
 //!
-//! SQLite needs random access, so a compressed snapshot is unpacked once into a
-//! cache (`%TEMP%\rustreesize-cache`) and opened there. A small stamp file remembers
-//! size and modification time of the archive; while both match, it is not unpacked again.
-//!
 //! New snapshots are named `.trsnp`, whether compressed or not (SQLite); the two are told
 //! apart by content. A compressed one is a ZIP with `info.ini`, `thumbnail.png` (see
-//! `snapinfo`) and `snapshot.db.zst`. Older `.db`, `.db.zst` and plain zstd `.trsnp` files
-//! remain readable.
+//! `snapinfo`) and `snapshot.db.zst`. The database is compressed in chunks, so it can be read
+//! without unpacking it (see `blocks`).
 //!
-//! Database compression: zstd (stored as is inside the ZIP). Measured on a 1.6 GB snapshot (8.9 million entries):
-//! zstd level 9 → 271 MB in 2.8 s, unpacking 1.5 s; ZIP/Deflate → 349 MB in 35 s, unpacking 3.6 s.
-//! Other `.zip` files containing a .db are read as well.
+//! Unpacking is still needed in these cases:
+//! - Older snapshots: `.db.zst` and `.trsnp` with a single zstd stream, `.zip` files containing a .db.
+//! - The setting "disk cache", which saves RAM.
+//!
+//! They are unpacked once into a cache (`%TEMP%\rustreesize-cache`) and opened there. A small stamp
+//! file remembers size and modification time of the archive; while both match, it is not unpacked again.
+//! Changing a snapshot (rescan, delete) needs a writable database, see `WorkFile`.
+//!
+//! Measured on a 1.7 GB snapshot (9 million entries), zstd level 9: 334 MB in 1.8 s, a single stream
+//! 272 MB; ZIP/Deflate 353 MB. More in `bench/snapshot-read`.
 
+use crate::blocks::{self, Blocks};
+use rusqlite::{Connection, OpenFlags};
 use std::collections::hash_map::DefaultHasher;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use zip::write::SimpleFileOptions;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const ZSTD_LEVEL: i32 = 9;
 /// Default extension for snapshot files (without dot)
@@ -27,6 +33,8 @@ pub const EXT: &str = "trsnp";
 const CACHE_KEEP: usize = 3;
 /// Name of the database inside a compressed snapshot
 const DB_ENTRY: &str = "snapshot.db.zst";
+/// Extension of a `WorkFile`
+const WORK_EXT: &str = "work";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -154,6 +162,58 @@ pub fn ready_path(src: &Path) -> Option<PathBuf> {
     }
 }
 
+/// A snapshot database that can be opened without further preparation
+#[derive(Clone)]
+pub enum Db {
+    /// SQLite file: an uncompressed snapshot or its unpacked copy in the cache
+    File(PathBuf),
+    /// read directly from the compressed snapshot
+    Blocks(Arc<Blocks>),
+}
+
+impl Db {
+    /// New read-only connection
+    pub fn open(&self) -> rusqlite::Result<Connection> {
+        match self {
+            Db::File(p) => {
+                let c = Connection::open_with_flags(p, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                let _ = c.execute_batch("PRAGMA mmap_size=4294967296; PRAGMA cache_size=-200000;");
+                Ok(c)
+            }
+            Db::Blocks(b) => blocks::connect(b),
+        }
+    }
+}
+
+/// The database of a snapshot, if it does not have to be unpacked first (see `materialize`).
+/// With `disk_cache` a compressed snapshot is only used unpacked.
+pub fn ready(src: &Path, disk_cache: bool) -> Option<Db> {
+    if !disk_cache && is_compressed(src) {
+        if let Ok(b) = open_blocks(src) {
+            return Some(Db::Blocks(Arc::new(b)));
+        }
+    }
+    ready_path(src).map(Db::File)
+}
+
+/// Fails for older snapshots with a single zstd stream
+fn open_blocks(src: &Path) -> io::Result<Blocks> {
+    let f = File::open(src)?;
+    let (start, len) = match kind(src) {
+        Kind::Zst => (0, f.metadata()?.len()),
+        Kind::Zip => {
+            let mut z = zip::ZipArchive::new(BufReader::new(&f)).map_err(io::Error::other)?;
+            let e = z.by_name(DB_ENTRY).map_err(io::Error::other)?;
+            if e.compression() != zip::CompressionMethod::Stored {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            (e.data_start(), e.size())
+        }
+        Kind::Db => return Err(io::ErrorKind::Unsupported.into()),
+    };
+    Blocks::new(f, start, len)
+}
+
 /// Counts bytes read (for the progress display)
 struct Counting<'a, R> {
     inner: R,
@@ -175,7 +235,7 @@ impl<R: Read> Read for Counting<'_, R> {
     }
 }
 
-/// Returns an openable database; compressed snapshots are unpacked if needed.
+/// Returns the path of an openable database; compressed snapshots are unpacked into the cache if needed.
 /// `progress(read, total)` refers to the archive file.
 pub fn materialize(src: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<PathBuf> {
     if let Some(p) = ready_path(src) {
@@ -185,47 +245,91 @@ pub fn materialize(src: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<PathBu
     std::fs::create_dir_all(cache_dir())?;
     prune_cache(&cache);
     let tmp = cache.with_extension("tmp");
-    let total = std::fs::metadata(src)?.len();
-    {
-        let out = File::create(&tmp)?;
-        let mut w = BufWriter::with_capacity(4 << 20, out);
-        match kind(src) {
-            Kind::Zst => {
-                let r = Counting { inner: File::open(src)?, done: 0, total, progress, last: 0 };
-                zstd::stream::copy_decode(BufReader::with_capacity(4 << 20, r), &mut w)?;
-            }
-            Kind::Zip => {
-                let mut z = zip::ZipArchive::new(BufReader::new(File::open(src)?)).map_err(io::Error::other)?;
-                let names: Vec<String> = z.file_names().map(str::to_string).collect();
-                let name = names
-                    .iter()
-                    .find(|n| n.as_str() == DB_ENTRY)
-                    .or_else(|| names.iter().find(|n| n.to_lowercase().ends_with(".db") || n.to_lowercase().ends_with(".trsnp")))
-                    .or_else(|| names.iter().find(|n| !n.ends_with('/')))
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, crate::tr!("ZIP enthält keine .db", "ZIP contains no .db")))?;
-                let f = z.by_name(name).map_err(io::Error::other)?;
-                // progress refers to the size of the entry here
-                let size = f.size().max(1);
-                let mut r = Counting { inner: f, done: 0, total: size, progress, last: 0 };
-                if name.to_lowercase().ends_with(".zst") {
-                    zstd::stream::copy_decode(r, &mut w)?;
-                } else {
-                    io::copy(&mut r, &mut w)?;
-                }
-            }
-            Kind::Db => unreachable!(),
-        }
-        w.flush()?;
-    }
+    unpack(src, &tmp, progress)?;
     let _ = std::fs::remove_file(&cache);
     std::fs::rename(&tmp, &cache)?;
     write_stamp(src, &cache)?;
-    progress(total, total);
     Ok(cache)
 }
 
+/// Unpacks the database of a compressed snapshot to `out`.
+/// `progress(read, total)` refers to the archive file.
+pub fn unpack(src: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<()> {
+    let total = std::fs::metadata(src)?.len();
+    let mut w = BufWriter::with_capacity(4 << 20, File::create(out)?);
+    match kind(src) {
+        Kind::Zst => {
+            let r = Counting { inner: File::open(src)?, done: 0, total, progress, last: 0 };
+            zstd::stream::copy_decode(BufReader::with_capacity(4 << 20, r), &mut w)?;
+        }
+        Kind::Zip => {
+            let mut z = zip::ZipArchive::new(BufReader::new(File::open(src)?)).map_err(io::Error::other)?;
+            let names: Vec<String> = z.file_names().map(str::to_string).collect();
+            let name = names
+                .iter()
+                .find(|n| n.as_str() == DB_ENTRY)
+                .or_else(|| names.iter().find(|n| n.to_lowercase().ends_with(".db") || n.to_lowercase().ends_with(".trsnp")))
+                .or_else(|| names.iter().find(|n| !n.ends_with('/')))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, crate::tr!("ZIP enthält keine .db", "ZIP contains no .db")))?;
+            let f = z.by_name(name).map_err(io::Error::other)?;
+            // progress refers to the size of the entry here
+            let size = f.size().max(1);
+            let mut r = Counting { inner: f, done: 0, total: size, progress, last: 0 };
+            if name.to_lowercase().ends_with(".zst") {
+                zstd::stream::copy_decode(r, &mut w)?;
+            } else {
+                io::copy(&mut r, &mut w)?;
+            }
+        }
+        Kind::Db => return Err(io::Error::new(io::ErrorKind::InvalidInput, "not compressed")),
+    }
+    w.flush()?;
+    progress(total, total);
+    Ok(())
+}
+
+/// Temporary unpacked database, to create or change a snapshot. Deleted when dropped.
+pub struct WorkFile(PathBuf);
+
+impl WorkFile {
+    /// Only reserves a name in the cache folder, `for_archive` makes it recognizable
+    pub fn new(for_archive: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(cache_dir())?;
+        remove_stale();
+        Ok(WorkFile(cache_path(for_archive).with_extension(format!("{}.{WORK_EXT}", std::process::id()))))
+    }
+
+    /// With the database of the compressed snapshot `src`
+    pub fn unpack(src: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<Self> {
+        let f = WorkFile::new(src)?;
+        unpack(src, &f.0, progress)?;
+        Ok(f)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for WorkFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Removes work files of a crashed program. Newer ones may belong to another running one.
+fn remove_stale() {
+    let Ok(rd) = std::fs::read_dir(cache_dir()) else { return };
+    for e in rd.flatten() {
+        let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+        if e.path().extension().is_some_and(|x| x == WORK_EXT) && age.is_some_and(|a| a.as_secs() > 24 * 3600) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Compresses `db` to `out` (via a temporary file, so there are never partial archives).
-/// The result is a snapshot ZIP, or a bare zstd stream if `out` ends in `.zst`.
+/// The result is a snapshot ZIP, or a bare zstd file if `out` ends in `.zst`.
 /// Returns the size of the archive.
 pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Result<u64> {
     let total = std::fs::metadata(db)?.len();
@@ -235,9 +339,10 @@ pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Resul
     {
         let r = Counting { inner: File::open(db)?, done: 0, total, progress, last: 0 };
         let mut r = BufReader::with_capacity(4 << 20, r);
-        let w = BufWriter::with_capacity(4 << 20, File::create(&tmp)?);
+        let mut w = BufWriter::with_capacity(4 << 20, File::create(&tmp)?);
         if out.extension().map(|e| e.eq_ignore_ascii_case("zst")).unwrap_or(false) {
-            zstd_to(&mut r, w, total)?.flush()?;
+            blocks::write(&mut r, &mut w, ZSTD_LEVEL)?;
+            w.flush()?;
         } else {
             let mut zip = zip::ZipWriter::new(w);
             let deflate = SimpleFileOptions::default();
@@ -250,7 +355,7 @@ pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Resul
                 zip.write_all(&png)?;
             }
             zip.start_file(DB_ENTRY, stored.large_file(true))?;
-            zstd_to(&mut r, &mut zip, total)?;
+            blocks::write(&mut r, &mut zip, ZSTD_LEVEL)?;
             zip.finish()?.flush()?;
         }
     }
@@ -258,16 +363,6 @@ pub fn compress(db: &Path, out: &Path, progress: &dyn Fn(u64, u64)) -> io::Resul
     std::fs::rename(&tmp, out)?;
     progress(total, total);
     Ok(std::fs::metadata(out)?.len())
-}
-
-fn zstd_to<W: Write>(r: &mut impl Read, w: W, total: u64) -> io::Result<W> {
-    let mut enc = zstd::stream::Encoder::new(w, ZSTD_LEVEL)?;
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) as u32;
-    enc.multithread(threads)?;
-    enc.include_contentsize(true)?;
-    enc.set_pledged_src_size(Some(total))?;
-    io::copy(r, &mut enc)?;
-    enc.finish()
 }
 
 /// After changes to the unpacked database: rewrite the archive and update the cache stamp.
@@ -289,7 +384,7 @@ pub fn store_back(cache_db: &Path, archive: &Path, progress: &dyn Fn(u64, u64)) 
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let (cf, ct) = (cache_path(from), cache_path(to));
     let cached = ready_path(from).is_some() && is_compressed(from);
-    let _ = std::fs::remove_file(to);
+    // replaces an existing file; if that fails, the old one is still there
     std::fs::rename(from, to)?;
     if cached && cf != ct {
         let _ = std::fs::remove_file(&ct);
@@ -299,6 +394,10 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
         }
     } else if cached {
         let _ = write_stamp(to, &ct);
+    } else {
+        // belongs to the replaced file and can never be used again
+        let _ = std::fs::remove_file(stamp_path(&ct));
+        let _ = std::fs::remove_file(&ct);
     }
     Ok(())
 }
@@ -364,6 +463,7 @@ pub fn cache_size() -> u64 {
 
 /// Clear the cache (open files stay). Returns the bytes freed.
 pub fn clear_cache() -> u64 {
+    remove_stale();
     let mut freed = 0;
     if let Ok(rd) = std::fs::read_dir(cache_dir()) {
         for e in rd.flatten() {
@@ -393,4 +493,116 @@ pub fn list_dir(dir: &Path) -> Vec<(std::time::SystemTime, PathBuf)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::Rec;
+
+    /// Snapshot with enough entries for many chunks
+    fn database(dir: &Path) -> PathBuf {
+        let rec = |id: u32| Rec {
+            id,
+            // folders with 49 files each
+            parent: if id % 50 == 0 { 0 } else { id / 50 * 50 },
+            name: if id == 0 { "C:\\".into() } else { format!("entry {:x}", id.wrapping_mul(2_654_435_761)).into() },
+            is_dir: id % 50 == 0,
+            size: u64::from(id) * 7,
+            alloc: u64::from(id) * 8,
+            mtime: 0,
+            attrs: 0,
+            fid: 0,
+        };
+        let recs: Vec<Rec> = (0..60_000).map(rec).collect();
+        let db = dir.join("a.db");
+        crate::db::write(&db, &recs, &crate::db::aggregate(&recs), &[]).unwrap();
+        db
+    }
+
+    /// Goes through table and index
+    fn sums(db: &Db) -> (i64, i64, String) {
+        let c = db.open().unwrap();
+        let ok: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(ok, "ok");
+        c.query_row("SELECT COUNT(*), SUM(alloc), (SELECT name FROM entries WHERE parent=100 ORDER BY alloc DESC LIMIT 1) FROM entries", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn compressed_snapshots_are_read_directly() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path());
+        let want = sums(&Db::File(db.clone()));
+        for name in ["a.trsnp", "b.db.zst"] {
+            let packed = dir.path().join(name);
+            compress(&db, &packed, &|_, _| {}).unwrap();
+            let direct = ready(&packed, false).unwrap();
+            assert!(matches!(direct, Db::Blocks(_)));
+            // several connections at the same time
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| assert_eq!(sums(&direct), want));
+                }
+            });
+            let c = direct.open().unwrap();
+            assert!(c.execute("DELETE FROM entries", []).is_err(), "read only");
+            assert!(ready(&packed, true).is_none(), "the disk cache needs it unpacked");
+            // the usual way still works
+            let out = dir.path().join("unpacked.db");
+            unpack(&packed, &out, &|_, _| {}).unwrap();
+            assert!(std::fs::read(&out).unwrap() == std::fs::read(&db).unwrap());
+        }
+    }
+
+    #[test]
+    fn older_snapshots_have_to_be_unpacked() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path());
+        let stream = zstd::stream::encode_all(File::open(&db).unwrap(), 3).unwrap();
+        let bare = dir.path().join("bare.trsnp");
+        std::fs::write(&bare, &stream).unwrap();
+        let zipped = dir.path().join("zipped.trsnp");
+        let mut z = zip::ZipWriter::new(File::create(&zipped).unwrap());
+        z.start_file(DB_ENTRY, SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        z.write_all(&stream).unwrap();
+        z.finish().unwrap();
+        for p in [bare, zipped] {
+            assert!(ready(&p, false).is_none());
+            let out = dir.path().join("out.db");
+            unpack(&p, &out, &|_, _| {}).unwrap();
+            assert!(std::fs::read(&out).unwrap() == std::fs::read(&db).unwrap());
+        }
+    }
+
+    /// Another window may have the snapshot open
+    #[test]
+    fn an_open_snapshot_can_be_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path());
+        let (a, b) = (dir.path().join("a.trsnp"), dir.path().join("a.neu.trsnp"));
+        compress(&db, &a, &|_, _| {}).unwrap();
+        let old = ready(&a, false).unwrap();
+        let want = sums(&old);
+        crate::db::patch(&db, 200, None).unwrap();
+        compress(&db, &b, &|_, _| {}).unwrap();
+        rename(&b, &a).unwrap();
+        assert_eq!(sums(&old), want, "still the old state");
+        assert_eq!(sums(&ready(&a, false).unwrap()).0, want.0 - 50);
+        assert!(!b.exists());
+    }
+
+    #[test]
+    fn work_files_are_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let packed = dir.path().join("w.trsnp");
+        compress(&database(dir.path()), &packed, &|_, _| {}).unwrap();
+        let w = WorkFile::unpack(&packed, &|_, _| {}).unwrap();
+        let p = w.path().to_path_buf();
+        assert!(p.is_file());
+        drop(w);
+        assert!(!p.exists());
+    }
 }

@@ -10,7 +10,7 @@ use util::*;
     name = "rustreesize",
     version,
     about = "Parallel disk snapshot to SQLite + fast queries",
-    after_help = "Examples:\n  rustreesize scan C:\\ -t 32\n  rustreesize bench C:\\Users -t 4,8,16,32,64\n  rustreesize ls C:\\Users\n  rustreesize ls 4711 -s old\n  rustreesize top -n 50 --under C:\\Users --older-days 365\n  rustreesize ext --under C:\\Users\\user\n  rustreesize find node_modules --dirs\n  rustreesize dupes --min-gb 2\n  rustreesize compress snapshots\\C_2026-12-19_1615.trsnp\n\nWithout -d the newest snapshot in the snapshot folder (rustreesize.ini) is used.\n-d accepts .trsnp as well as older .db, .db.zst and .zip; compressed ones are unpacked once into %TEMP%\\rustreesize-cache."
+    after_help = "Examples:\n  rustreesize scan C:\\ -t 32\n  rustreesize bench C:\\Users -t 4,8,16,32,64\n  rustreesize ls C:\\Users\n  rustreesize ls 4711 -s old\n  rustreesize top -n 50 --under C:\\Users --older-days 365\n  rustreesize ext --under C:\\Users\\user\n  rustreesize find node_modules --dirs\n  rustreesize dupes --min-gb 2\n  rustreesize compress snapshots\\C_2026-12-19_1615.trsnp\n\nWithout -d the newest snapshot in the snapshot folder (rustreesize.ini) is used.\n-d accepts .trsnp as well as older .db, .db.zst and .zip; snapshots of earlier versions are unpacked once into %TEMP%\\rustreesize-cache."
 )]
 struct Cli {
     /// Snapshot file .trsnp/.db/.db.zst/.zip (default: newest in the snapshot folder)
@@ -145,12 +145,13 @@ fn newest_db(set: &Settings) -> Result<PathBuf, String> {
         .ok_or_else(|| "no snapshot found - run 'rustreesize scan' first or pass -d".into())
 }
 
-/// Openable database for a snapshot file (unpacks compressed ones if needed)
-fn open_path(p: &Path) -> Result<PathBuf, String> {
-    if archive::ready_path(p).is_none() {
-        eprintln!("Unpacking {} to {} …", p.display(), archive::cache_dir().display());
+/// Database of a snapshot file (unpacks it if it cannot be read directly, or if `disk_cache` is set)
+fn open_db(p: &Path, disk_cache: bool) -> Result<archive::Db, String> {
+    if let Some(db) = archive::ready(p, disk_cache) {
+        return Ok(db);
     }
-    archive::materialize(p, &|_, _| {}).map_err(|e| format!("{}: {e}", p.display()))
+    eprintln!("Unpacking {} to {} …", p.display(), archive::cache_dir().display());
+    archive::materialize(p, &|_, _| {}).map(archive::Db::File).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 fn default_threads() -> usize {
@@ -197,8 +198,8 @@ fn run(cli: Cli) -> query::R<()> {
                 t.elapsed().as_secs_f64()
             );
             if !keep && !in_place {
-                // the original becomes the cache content (saves unpacking later), otherwise it is deleted
-                if !archive::adopt(&file, &out) {
+                // with the disk cache the original becomes its content (saves unpacking later), otherwise it is deleted
+                if !(set.disk_cache && archive::adopt(&file, &out)) {
                     std::fs::remove_file(&file)?;
                 }
             }
@@ -210,14 +211,16 @@ fn run(cli: Cli) -> query::R<()> {
             if out.exists() && !in_place {
                 return Err(format!("{} already exists", out.display()).into());
             }
-            let db = open_path(&file)?;
-            if in_place {
-                // write completely next to it first, then replace
-                let tmp = out.with_extension("trsnp-new");
-                std::fs::copy(&db, &tmp)?;
-                std::fs::rename(&tmp, &out)?;
+            // write completely next to it first, then rename
+            let tmp = out.with_extension("trsnp-new");
+            let written = if archive::is_compressed(&file) {
+                archive::unpack(&file, &tmp, &|_, _| {})
             } else {
-                std::fs::copy(&db, &out)?;
+                std::fs::copy(&file, &tmp).map(|_| ())
+            };
+            if let Err(e) = written.and_then(|()| std::fs::rename(&tmp, &out)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!("{}: {e}", file.display()).into());
             }
             eprintln!("{} → {}", file.display(), out.display());
             Ok(())
@@ -227,13 +230,14 @@ fn run(cli: Cli) -> query::R<()> {
                 Some(p) => p,
                 None => newest_db(&set)?,
             };
-            let dbp = open_path(&src)?;
-            let c = query::open(&dbp)?;
+            let db = open_db(&src, set.disk_cache)?;
+            let c = db.open()?;
             match other {
                 Cmd::Info => {
                     println!("{:<16} {}", "file", src.display());
-                    if src != dbp {
-                        println!("{:<16} {}", "unpacked", dbp.display());
+                    match &db {
+                        archive::Db::File(p) if *p != src => println!("{:<16} {}", "unpacked", p.display()),
+                        _ => {}
                     }
                     query::info(&c)
                 }
@@ -256,7 +260,7 @@ fn cmd_scan(set: &Settings, root: &str, method: Method, threads: usize, out: Opt
     let out = out.unwrap_or_else(|| set.snapshot_dir().join(format!("{}_{stamp}.{}", rustreesize::snapshot::label_for(root), archive::EXT)));
     let compress = archive::wants_compression(&out, compress);
     let st = scan::Stats::default();
-    rustreesize::snapshot::create(root, method, threads, &out, compress, &st, !quiet, &|_| {})?;
+    rustreesize::snapshot::create(root, method, threads, &out, compress, set.disk_cache, &st, !quiet, &|_| {})?;
     Ok(())
 }
 

@@ -108,9 +108,21 @@ impl Prefs {
                 row(
                     ui,
                     tr!("Komprimiert speichern", "Save compressed"),
-                    tr!("zstd: ~1/6 der Größe, Öffnen dauert ~2 s länger", "zstd: ~1/6 of the size, opening takes ~2 s longer"),
+                    tr!("zstd: ~1/5 der Größe, öffnet genauso schnell", "zstd: ~1/5 of the size, opens just as fast"),
                     |ui| {
-                        toggle(ui, &mut set.compress);
+                        toggle(ui, tr!("Komprimiert speichern", "Save compressed"), &mut set.compress);
+                    },
+                );
+                ui.add_space(6.0);
+                row(
+                    ui,
+                    tr!("Festplatten-Cache (spart RAM)", "Disk cache (saves RAM)"),
+                    tr!(
+                        "Entpackt komprimierte Snapshots in den Temp-Ordner, statt sie direkt zu lesen. Gilt ab dem nächsten Öffnen",
+                        "Unpacks compressed snapshots to the temp folder instead of reading them directly. Applies from the next opening"
+                    ),
+                    |ui| {
+                        toggle(ui, tr!("Festplatten-Cache", "Disk cache"), &mut set.disk_cache);
                     },
                 );
                 ui.add_space(6.0);
@@ -119,7 +131,16 @@ impl Prefs {
                     tr!("Versteckte schraffieren", "Hatch hidden items"),
                     tr!("Versteckte Ordner/Dateien und ihr Inhalt erscheinen schraffiert", "Hidden folders/files and their content are hatched"),
                     |ui| {
-                        toggle(ui, &mut set.hatch_hidden);
+                        toggle(ui, tr!("Versteckte schraffieren", "Hatch hidden items"), &mut set.hatch_hidden);
+                    },
+                );
+                ui.add_space(6.0);
+                row(
+                    ui,
+                    tr!("Suche beschleunigen", "Speed up search"),
+                    tr!("Hält alle Namen des Snapshots im RAM: ~60 MB pro 1 Mio. Einträge", "Keeps all names of the snapshot in RAM: ~60 MB per million entries"),
+                    |ui| {
+                        toggle(ui, tr!("Suche beschleunigen", "Speed up search"), &mut set.search_in_ram);
                     },
                 );
                 ui.add_space(14.0);
@@ -192,8 +213,8 @@ fn row(ui: &mut egui::Ui, title: &str, desc: &str, right: impl FnOnce(&mut egui:
     });
 }
 
-/// Toggle switch
-fn toggle(ui: &mut egui::Ui, on: &mut bool) {
+/// Toggle switch; the label is only for screen readers and tests
+fn toggle(ui: &mut egui::Ui, label: &str, on: &mut bool) {
     let size = Vec2::new(44.0, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if resp.clicked() {
@@ -205,6 +226,8 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) {
     ui.painter().rect_filled(rect, 12.0, fill);
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, k);
     ui.painter().circle_filled(Pos2::new(x, rect.center().y), 9.0, if t.dark || *on { egui::Color32::WHITE } else { t.panel });
+    let on = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
 }
 
 fn theme_grid(ui: &mut egui::Ui, set: &mut Settings) {

@@ -45,8 +45,12 @@ For each image `gui/tests/snapshots/<name>.png` a run writes:
 | `hardlink_is_shown_once` | treemap layout only, no rendering | – |
 | `all_symbols_are_in_the_fonts` | characters in `gui/src` that egui would show as an empty box | – |
 | `dialog_*` | "New snapshot": drives, sorting, single folder, browse, drop, options, scan method (Windows), busy, no drives | `newsnap/` |
+| `search_options` | the filter line of the search | `search/` |
+| `side_list_*` | a row of the right side panel: hover, cursor, click | `sidelist/` |
+| `settings_*` | the settings dialog; switching the disk cache | `settings/` |
+| `search::tests::*` | searching with the names in RAM and in the database, unpacked and compressed, which have to agree | – |
 
-Not covered: explorer, search, settings, delete list, context menus, opening a snapshot file, and `App` as a whole.
+Not covered: explorer, search results, delete list, context menus, opening a snapshot file, and `App` as a whole.
 `App::new` reads the real settings and snapshots, and deleting really moves files to the recycle bin.
 **Do not run `App` in a test** before those calls can be replaced like in `host.rs`.
 
@@ -69,6 +73,7 @@ Not covered: explorer, search, settings, delete list, context menus, opening a s
   text cursor and also reaches covered widgets.
 - Theme and language are process-wide. The scenes hold a lock for that (`set_look`), so never create two at once in
   one test: it would wait forever.
+- A tooltip can cover its widget in its first frame and take the click: call `hover()` and `run()` before `simulate_click()`.
 - A spinner repaints forever, so `run()` panics; use `run_steps(n)`.
 - Native file dialogs cannot be rendered, only their result can be faked.
 - The app renders with OpenGL (`glow`), the tests with `wgpu`: driver and OpenGL problems do not show up here.

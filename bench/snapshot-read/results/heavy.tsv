@@ -1,0 +1,5 @@
+from	how	codec	KB	cap	open	first	click50	click95	hits	names	top	ext scan	ext idx	MB view	MB names	first min-max
+ssd	cached	-	0	0	1.2	119.2	1.2	14.2	286.1	2500.0	0.7	3930.0	5105.0	6.0	992.0	[119-119]
+ssd	all	zstd9	256	0	168.8	193.0	0.2	2.6	4.2	1845.0	0.1	4047.0	4960.0	1711.0	2678.0	[193-193]
+ssd	demand	zstd9	16	128	2.1	117.0	0.8	7.6	204.9	2088.0	1.5	3721.0	21611.0	182.0	1177.0	[117-117]
+ssd	demand	zstd9	64	128	1.4	113.0	0.8	6.2	314.7	2076.0	2.7	3826.0	58416.0	165.0	1155.0	[113-113]

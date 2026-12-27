@@ -49,3 +49,17 @@ pub fn reveal(p: &str) {
         }
     });
 }
+
+/// The calling thread only gets the CPU and the drive when nobody else needs them.
+pub fn background_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+    // On Linux this applies to the thread, not to the whole process
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+    }
+}

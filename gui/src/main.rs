@@ -5,8 +5,11 @@ mod data;
 mod explorer;
 mod host;
 mod menu;
+mod names;
 mod newsnap;
+mod pathbar;
 mod search;
+mod sidelist;
 mod palette;
 mod platform;
 mod prefs;
@@ -20,7 +23,8 @@ mod uitest;
 use data::{date, human, thousands, Snapshot};
 use rustreesize::scan::{Method, Stats};
 use rustreesize::settings::Settings;
-use rustreesize::{archive, tr, trf};
+use rustreesize::archive::{self, Db};
+use rustreesize::{tr, trf};
 use eframe::egui::{self, RichText, Vec2};
 use menu::Cmd;
 use std::path::{Path, PathBuf};
@@ -57,8 +61,8 @@ struct Job {
 
 /// What happens after a background task has finished
 enum Done {
-    /// reload the loaded snapshot (rescan, delete)
-    Refresh,
+    /// reload the loaded snapshot (rescan, delete); its changed version may be in this file, see `Edit`
+    Refresh(Option<PathBuf>),
     /// load a new snapshot
     Load(PathBuf),
     /// move the refreshed snapshot (tmp) over the old one and load it; then jump to the path
@@ -79,14 +83,60 @@ fn pct_phase<'a>(ph: &'a Arc<Mutex<String>>, label: &'static str) -> impl Fn(u64
     move |done, total| *ph.lock().unwrap() = format!("{label} {:.0} %", done as f64 * 100.0 / total.max(1) as f64)
 }
 
-/// After changes to the unpacked database, rewrite the archive (compressed snapshots only)
-fn store_back(db: &Path, source: &Path, ph: &Arc<Mutex<String>>) -> Result<(), String> {
-    if !archive::is_compressed(source) {
-        return Ok(());
+/// Temporary file for the new version of a compressed snapshot
+fn new_version(source: &Path) -> PathBuf {
+    if source.extension().is_some_and(|e| e == "zst") {
+        archive::db_name(source).with_extension("neu.db.zst")
+    } else {
+        source.with_extension("neu.trsnp")
     }
-    archive::store_back(db, source, &pct_phase(ph, tr!("Komprimiere", "Compressing")))
+}
+
+/// Changing the open snapshot (rescan, delete)
+enum Edit {
+    /// this database is open and is changed directly
+    InPlace(PathBuf),
+    /// The snapshot is read directly from the compressed file, so an unpacked copy is changed.
+    /// The result goes to `new_version`, because the snapshot is still open.
+    Copy(archive::WorkFile),
+}
+
+impl Edit {
+    fn begin(db: &Db, source: &Path, ph: &Arc<Mutex<String>>) -> Result<Self, String> {
+        match db {
+            Db::File(p) => Ok(Edit::InPlace(p.clone())),
+            Db::Blocks(_) => archive::WorkFile::unpack(source, &pct_phase(ph, tr!("Entpacke", "Unpacking")))
+                .map(Edit::Copy)
+                .map_err(|e| trf!("Entpacken: {e}", "Unpacking: {e}")),
+        }
+    }
+
+    /// What has to happen afterwards
+    fn done(db: &Db, source: &Path) -> Done {
+        Done::Refresh(match db {
+            Db::File(_) => None,
+            Db::Blocks(_) => Some(new_version(source)),
+        })
+    }
+
+    fn db(&self) -> &Path {
+        match self {
+            Edit::InPlace(p) => p,
+            Edit::Copy(w) => w.path(),
+        }
+    }
+
+    /// Writes the compressed file again, unless the snapshot is uncompressed
+    fn finish(self, source: &Path, ph: &Arc<Mutex<String>>) -> Result<(), String> {
+        let progress = pct_phase(ph, tr!("Komprimiere", "Compressing"));
+        match &self {
+            Edit::InPlace(_) if !archive::is_compressed(source) => return Ok(()),
+            Edit::InPlace(db) => archive::store_back(db, source, &progress),
+            Edit::Copy(w) => archive::compress(w.path(), &new_version(source), &progress),
+        }
         .map(|_| ())
         .map_err(|e| trf!("Komprimieren: {e}", "Compressing: {e}"))
+    }
 }
 
 struct App {
@@ -109,11 +159,13 @@ struct App {
     status: Option<String>,
     newsnap: newsnap::Dialog,
     search_text: String,
-    search_kind: search::Kind,
-    search_here: bool,
-    search_min_mb: f64,
+    /// the text of the last search; differs while Enter is still missing
+    searched_text: String,
+    search_opts: search::Options,
     search_res: Option<search::Results>,
     search_job: Option<JoinHandle<Result<search::Results, String>>>,
+    /// the text changed while a search was running
+    search_again: bool,
     search_state: explorer::State,
     search_error: Option<String>,
     focus_search: bool,
@@ -124,7 +176,7 @@ struct App {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext, path: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext, path: Option<PathBuf>, scan: Option<String>) -> Self {
         let set = Settings::load();
         if !set.exists() {
             // first start: create settings (next to the exe only if an INI is already there)
@@ -154,11 +206,11 @@ impl App {
             status: None,
             newsnap: newsnap::Dialog::default(),
             search_text: String::new(),
-            search_kind: search::Kind::All,
-            search_here: false,
-            search_min_mb: 0.0,
+            searched_text: String::new(),
+            search_opts: search::Options::default(),
             search_res: None,
             search_job: None,
+            search_again: false,
             search_state: explorer::State::default(),
             search_error: None,
             focus_search: false,
@@ -166,7 +218,10 @@ impl App {
             prefs: prefs::Prefs::default(),
             compress_ask: None,
         };
-        if let Some(p) = path.or_else(|| app.snapshots.first().cloned()) {
+        if let Some(root) = scan {
+            // no other snapshot is loaded first: unpacking a compressed one would occupy the only job
+            app.create_new(root, app.set.scan_method, app.set.threads.max(1));
+        } else if let Some(p) = path.or_else(|| app.snapshots.first().cloned()) {
             app.load(p);
         } else {
             app.error = Some(tr!("Kein Snapshot gefunden – oben „➕ Neuer Snapshot“ wählen.", "No snapshot found – choose “➕ New snapshot” above.").into());
@@ -174,9 +229,9 @@ impl App {
         app
     }
 
-    /// Load a snapshot; compressed ones are unpacked in the background first
+    /// Load a snapshot; if necessary it is unpacked in the background first
     fn load(&mut self, p: PathBuf) {
-        if archive::ready_path(&p).is_none() {
+        if archive::ready(&p, self.set.disk_cache).is_none() {
             if self.job.is_some() {
                 self.status = Some(tr!("Bitte warten, bis die laufende Aufgabe fertig ist.", "Please wait for the running task to finish.").into());
                 return;
@@ -201,7 +256,7 @@ impl App {
             });
             return;
         }
-        match Snapshot::open(&p) {
+        match Snapshot::open(&p, self.set.disk_cache) {
             Ok(s) => {
                 self.snap = Some(s);
                 self.error = None;
@@ -296,6 +351,11 @@ impl App {
                 ctx.copy_text(p.clone());
                 self.status = Some(trf!("Pfad kopiert: {p}", "Path copied: {p}"));
             }
+            Cmd::CopyName(id) => {
+                let Some(name) = s.node(id).map(|n| n.name) else { return };
+                ctx.copy_text(name.clone());
+                self.status = Some(trf!("Dateiname kopiert: {name}", "File name copied: {name}"));
+            }
             Cmd::Rescan(id) => {
                 let target = match s.node(id) {
                     Some(n) if n.is_dir => id,
@@ -336,8 +396,9 @@ impl App {
         }
         let Some(s) = self.snap.as_mut() else { return };
         let path = s.full_path(target);
-        let db = s.path.clone();
+        let db = s.db.clone();
         let source = s.source.clone();
+        let done = Edit::done(&db, &source);
         let stats = Arc::new(Stats::default());
         let st = stats.clone();
         let p2 = path.clone();
@@ -352,9 +413,10 @@ impl App {
                 return Err(trf!("{p2}: nichts gefunden", "{p2}: nothing found"));
             }
             let agg = rustreesize::db::aggregate(&recs);
-            rustreesize::db::patch(&db, target, Some((&recs, &agg)))
+            let edit = Edit::begin(&db, &source, &ph)?;
+            rustreesize::db::patch(edit.db(), target, Some((&recs, &agg)))
                 .map_err(|e| trf!("Snapshot aktualisieren: {e}", "Updating snapshot: {e}"))?;
-            store_back(&db, &source, &ph)?;
+            edit.finish(&source, &ph)?;
             let (secs, a, n, err) = (dur.as_secs_f64(), human(agg.alloc[0]), thousands(recs.len() as u64), st.errors.load(Relaxed));
             Ok(trf!("{p2} neu gescannt in {secs:.1}s: {a}, {n} Einträge, {err} Fehler", "{p2} rescanned in {secs:.1}s: {a}, {n} entries, {err} errors"))
         });
@@ -364,7 +426,7 @@ impl App {
             phase,
             started: Instant::now(),
             handle,
-            done: Done::Refresh,
+            done,
         });
     }
 
@@ -373,13 +435,17 @@ impl App {
             return;
         }
         let Some(s) = self.snap.as_ref() else { return };
-        let db = s.path.clone();
+        let db = s.db.clone();
         let source = s.source.clone();
+        let done = Edit::done(&db, &source);
         let items: Vec<(i64, String, u64)> = self.trash.iter().map(|t| (t.id, t.path.clone(), t.alloc)).collect();
         let n = items.len();
         let phase = Arc::new(Mutex::new(String::new()));
         let ph = phase.clone();
         let handle = std::thread::spawn(move || -> Result<String, String> {
+            // first, so that nothing is deleted if this fails
+            let edit = Edit::begin(&db, &source, &ph)?;
+            ph.lock().unwrap().clear();
             let paths: Vec<&str> = items.iter().map(|(_, p, _)| p.as_str()).collect();
             let aborted = recycle(&paths);
             let (mut ok, mut freed, mut failed) = (0usize, 0u64, Vec::new());
@@ -389,13 +455,13 @@ impl App {
                 if (cfg!(unix) && p.contains('\u{FFFD}')) || Path::new(p).symlink_metadata().is_ok() {
                     failed.push(p.clone());
                 } else {
-                    rustreesize::db::patch(&db, *id, None).map_err(|e| trf!("Snapshot aktualisieren: {e}", "Updating snapshot: {e}"))?;
+                    rustreesize::db::patch(edit.db(), *id, None).map_err(|e| trf!("Snapshot aktualisieren: {e}", "Updating snapshot: {e}"))?;
                     ok += 1;
                     freed += a;
                 }
             }
             if ok > 0 {
-                store_back(&db, &source, &ph)?;
+                edit.finish(&source, &ph)?;
             }
             let (all, f) = (items.len(), human(freed));
             let mut msg = trf!("{ok} von {all} in den Papierkorb verschoben ({f})", "{ok} of {all} moved to the recycle bin ({f})");
@@ -414,7 +480,7 @@ impl App {
             phase,
             started: Instant::now(),
             handle,
-            done: Done::Refresh,
+            done,
         });
     }
 
@@ -426,10 +492,18 @@ impl App {
         let stats = Arc::new(Stats::default());
         let phase = Arc::new(Mutex::new(String::from(tr!("Scanne", "Scanning"))));
         let (st, ph) = (stats.clone(), phase.clone());
+        let disk_cache = self.set.disk_cache;
         let handle = std::thread::spawn(move || -> Result<String, String> {
-            rustreesize::snapshot::create(&root, method, threads, &out, compress, &st, false, &|p| *ph.lock().unwrap() = p.to_string())
+            rustreesize::snapshot::create(&root, method, threads, &out, compress, disk_cache, &st, false, &|p| *ph.lock().unwrap() = p.to_string())
         });
         self.job = Some(Job { label, stats: Some(stats), phase, started: Instant::now(), handle, done });
+    }
+
+    /// Scan `root` into a new snapshot in the snapshot folder and load it
+    fn create_new(&mut self, root: String, method: Method, threads: usize) {
+        let out = newsnap::new_snapshot_path(&self.set.snapshot_dir(), &root);
+        let compress = self.set.compress;
+        self.start_create(root.clone(), method, threads, out.clone(), compress, Done::Load(out), trf!("Neuer Snapshot {root}", "New snapshot {root}"));
     }
 
     /// Rescan the loaded snapshot using its base path and replace it
@@ -450,11 +524,7 @@ impl App {
             (src.clone(), src.with_extension("db-neu"))
         } else {
             let orig = archive::compressed_name(&src);
-            let tmp = if orig.extension().map(|e| e == "zst").unwrap_or(false) {
-                archive::db_name(&orig).with_extension("neu.db.zst")
-            } else {
-                orig.with_extension("neu.trsnp")
-            };
+            let tmp = new_version(&orig);
             (orig, tmp)
         };
         let keep = s.full_path(self.cur);
@@ -462,22 +532,37 @@ impl App {
         self.start_create(basis.clone(), self.set.scan_method, threads, tmp.clone(), compress, Done::Replace { tmp, orig, keep }, trf!("Aktualisiere Snapshot {basis}", "Updating snapshot {basis}"));
     }
 
+    /// Search while typing: only with the names in RAM ("Speed up search"), the database search is too slow for that
+    fn live_search(&self) -> bool {
+        self.set.search_in_ram && self.snap.as_ref().is_some_and(|s| s.names.ready().is_some())
+    }
+
     fn start_search(&mut self) {
         let Some(s) = self.snap.as_mut() else { return };
-        if self.search_text.trim().is_empty() || self.search_job.is_some() {
+        self.searched_text.clone_from(&self.search_text);
+        if self.search_text.trim().is_empty() {
+            self.search_res = None;
+            self.search_error = None;
             return;
         }
-        let under = if self.search_here && self.cur != 0 { Some(s.full_path(self.cur)) } else { None };
+        if self.search_job.is_some() {
+            // the text changed during a running search: search again when it has finished
+            self.search_again = true;
+            return;
+        }
+        let o = &self.search_opts;
+        let under = if o.here && self.cur != 0 { Some((self.cur, s.full_path(self.cur))) } else { None };
         let params = search::Params {
             text: self.search_text.clone(),
-            kind: self.search_kind,
+            regex: o.regex,
+            kind: o.kind,
             under,
-            min_bytes: (self.search_min_mb.max(0.0) * 1_048_576.0) as u64,
+            min_bytes: (o.min_mb.max(0.0) * 1_048_576.0) as u64,
             limit: 5000,
         };
-        let db = s.path.clone();
+        let (db, names) = (s.db.clone(), s.names.ready());
         self.search_error = None;
-        self.search_job = Some(std::thread::spawn(move || search::run(db, params)));
+        self.search_job = Some(std::thread::spawn(move || search::run(db, names, params)));
         self.view = View::Search;
     }
 
@@ -492,6 +577,19 @@ impl App {
             Ok(Err(e)) => self.search_error = Some(e),
             Err(_) => self.search_error = Some(tr!("Suche abgestürzt", "Search crashed").into()),
         }
+        if std::mem::take(&mut self.search_again) {
+            self.start_search();
+        }
+    }
+
+    /// Keeps the names of the open snapshot in RAM, but not while its database is being changed
+    fn update_names(&mut self, ctx: &egui::Context) {
+        let changing = matches!(self.job, Some(Job { done: Done::Refresh(None), .. }));
+        let Some(s) = self.snap.as_mut() else { return };
+        s.update_names(self.set.search_in_ram && !changing);
+        if s.names.loading() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 
     /// File: jump to its folder (explorer view) and select it
@@ -505,23 +603,16 @@ impl App {
     }
 
     fn search_view(&mut self, ui: &mut egui::Ui, m: &mut menu::Ctx) {
-        ui.horizontal(|ui| {
-            ui.label(tr!("Typ:", "Type:"));
-            ui.selectable_value(&mut self.search_kind, search::Kind::All, tr!("Alle", "All"));
-            ui.selectable_value(&mut self.search_kind, search::Kind::Files, tr!("Dateien", "Files"));
-            ui.selectable_value(&mut self.search_kind, search::Kind::Dirs, tr!("Ordner", "Folders"));
-            ui.separator();
-            let here = self.snap.as_mut().map(|s| s.full_path(self.cur)).unwrap_or_default();
-            ui.checkbox(&mut self.search_here, tr!("nur im aktuellen Ordner", "only in current folder")).on_hover_text(here);
-            ui.separator();
-            ui.label(tr!("min. Größe:", "min. size:"));
-            ui.add(egui::DragValue::new(&mut self.search_min_mb).range(0.0..=10_000_000.0).speed(10.0).suffix(" MB"));
-            ui.separator();
-            if ui.add_enabled(self.search_job.is_none(), egui::Button::new(tr!("Suchen", "Search"))).clicked() {
-                self.start_search();
-            }
-            ui.weak(tr!("* und ? als Platzhalter, sonst „enthält“", "* and ? as wildcards, otherwise “contains”"));
-        });
+        let here = self.snap.as_mut().map(|s| s.full_path(self.cur)).unwrap_or_default();
+        let (clicked, changed) = self.search_opts.ui(ui, &here, self.search_job.is_some());
+        // a changed filter applies to the search that is already shown
+        let searched = self.search_res.is_some() || self.search_error.is_some() || self.search_job.is_some();
+        if clicked || (changed && (searched || self.live_search())) {
+            self.start_search();
+        }
+        if self.snap.as_ref().is_some_and(|s| s.names.loading()) {
+            ui.weak(tr!("Namen werden in den RAM geladen, danach ist die Suche schneller …", "Loading the names into RAM, the search is faster afterwards …"));
+        }
         ui.add_space(4.0);
         if self.search_job.is_some() {
             ui.horizontal(|ui| {
@@ -536,7 +627,11 @@ impl App {
             return;
         }
         let Some(res) = &self.search_res else {
-            ui.weak(tr!("Suchbegriff oben eingeben und Enter drücken.", "Enter a search term above and press Enter."));
+            if self.live_search() {
+                ui.weak(tr!("Suchbegriff oben eingeben.", "Enter a search term above."));
+            } else {
+                ui.weak(tr!("Suchbegriff oben eingeben und Enter drücken.", "Enter a search term above and press Enter."));
+            }
             return;
         };
         let total: u64 = res.items.iter().filter(|(n, _)| !n.dup).map(|(n, _)| n.alloc).sum();
@@ -544,7 +639,7 @@ impl App {
             if res.truncated { tr!("erste ", "first ") } else { "" },
             thousands(res.items.len() as u64),
             res.params.text.trim(),
-            res.params.under.as_ref().map(|u| format!(" in {u}")).unwrap_or_default(),
+            res.params.under.as_ref().map(|(_, u)| format!(" in {u}")).unwrap_or_default(),
             human(total),
             res.secs,
         );
@@ -565,8 +660,9 @@ impl App {
                 self.open(id);
                 self.view = View::Explorer;
             }
-            explorer::Action::Locate(id) => self.locate(id),
-            explorer::Action::None => {}
+            // in the search results a file is shown in its folder
+            explorer::Action::File(id) => self.locate(id),
+            explorer::Action::Reveal(_) | explorer::Action::None => {}
         }
     }
 
@@ -576,6 +672,11 @@ impl App {
             if self.job.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(120));
             }
+            return;
+        }
+        // a search keeps the snapshot open, but it may have to be replaced now
+        if self.search_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
         let job = self.job.take().unwrap();
@@ -588,7 +689,14 @@ impl App {
             Err(e) => trf!("Fehler: {e}", "Error: {e}"),
         });
         match job.done {
-            Done::Refresh => {}
+            Done::Refresh(None) => {}
+            Done::Refresh(Some(new)) => {
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&new);
+                } else if new.is_file() && !self.replace_open(&new) {
+                    return;
+                }
+            }
             Done::Open(p) => {
                 if result.is_ok() {
                     let st = self.status.take();
@@ -603,7 +711,7 @@ impl App {
                 }
                 let st = self.status.take();
                 // if the snapshot was open, close it first, otherwise the file cannot be moved
-                if self.snap.as_ref().map(|s| s.path == db).unwrap_or(false) {
+                if self.snap.as_ref().map(|s| s.source == db).unwrap_or(false) {
                     self.snap = None;
                 }
                 let mut note = String::new();
@@ -613,7 +721,7 @@ impl App {
                     if let Err(e) = archive::rename(&in_place_tmp(&db), &zst) {
                         note = trf!(" · Original nicht ersetzt: {e}", " · original not replaced: {e}");
                     }
-                } else if delete && !archive::adopt(&db, &zst) {
+                } else if delete && !(self.set.disk_cache && archive::adopt(&db, &zst)) {
                     if let Err(e) = std::fs::remove_file(&db) {
                         note = trf!(" · Original nicht gelöscht: {e}", " · original not deleted: {e}");
                     }
@@ -673,6 +781,24 @@ impl App {
         }
     }
 
+    /// Replaces the file of the open snapshot by its changed version `new` and opens that, in the same place
+    fn replace_open(&mut self, new: &Path) -> bool {
+        let Some(source) = self.snap.take().map(|s| s.source) else { return false }; // closes the file
+        if let Err(e) = archive::rename(new, &source) {
+            let t = new.display();
+            self.status = Some(trf!(
+                "Neuer Stand liegt unter {t} – alter Snapshot ließ sich nicht ersetzen (in anderem Fenster geöffnet?): {e}",
+                "New state is at {t} – the old snapshot could not be replaced (open in another window?): {e}"
+            ));
+        }
+        // not `load`: position, history and delete list stay
+        match Snapshot::open(&source, false) {
+            Ok(s) => self.snap = Some(s),
+            Err(e) => self.error = Some(e),
+        }
+        self.snap.is_some()
+    }
+
     // ---------- User interface ----------
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
@@ -690,16 +816,9 @@ impl App {
             ui.separator();
             if let Some(s) = self.snap.as_mut() {
                 let anc = s.ancestors(self.cur);
-                for (i, a) in anc.iter().enumerate() {
-                    let name = s.node(*a).map(|n| n.name).unwrap_or_default();
-                    let last = i + 1 == anc.len();
-                    let txt = if last { RichText::new(name).strong() } else { RichText::new(name) };
-                    if ui.add(egui::Button::new(txt).frame(false)).clicked() && !last {
-                        nav = Some(*a);
-                    }
-                    if !last {
-                        ui.weak("›");
-                    }
+                let names: Vec<String> = anc.iter().map(|a| s.node(*a).map(|n| n.name).unwrap_or_default()).collect();
+                if let Some(i) = pathbar::show(ui, &names) {
+                    nav = Some(anc[i]);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -774,17 +893,17 @@ impl App {
             ui.selectable_value(&mut self.view, View::Tiles, tr!("⊞ Kacheln", "⊞ Tiles"));
             ui.selectable_value(&mut self.view, View::Sunburst, "◎ Sunburst");
             ui.selectable_value(&mut self.view, View::Explorer, "🗀 Explorer");
-            ui.selectable_value(&mut self.view, View::Search, tr!("🔍 Suche", "🔍 Search"));
-            let te = ui.add(
-                egui::TextEdit::singleline(&mut self.search_text)
-                    .hint_text(tr!("Dateien/Ordner suchen … (Strg+F)", "Search files/folders … (Ctrl+F)"))
-                    .desired_width(220.0),
-            );
+            let tab = ui.selectable_value(&mut self.view, View::Search, tr!("🔍 Suche", "🔍 Search"));
+            let live = self.live_search();
+            let te = search::field(ui, &mut self.search_text, &self.searched_text, live);
             if self.focus_search {
                 te.request_focus();
                 self.focus_search = false;
             }
-            if te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            // the tab also searches what was typed but not confirmed with Enter
+            let clicked = tab.clicked() && !self.search_text.trim().is_empty() && self.search_text != self.searched_text;
+            if enter || clicked || (te.changed() && live) {
                 self.start_search();
             }
             ui.separator();
@@ -803,7 +922,10 @@ impl App {
                 if archive::is_compressed(&s.source) {
                     let size = std::fs::metadata(&s.source).map(|m| human(m.len())).unwrap_or_default();
                     ui.weak(trf!("· komprimiert ({size})", "· compressed ({size})"))
-                        .on_hover_text(trf!("Entpackt nach {}", "Unpacked to {}", s.path.display()));
+                        .on_hover_text(match &s.db {
+                            Db::File(p) => trf!("Entpackt nach {}", "Unpacked to {}", p.display()),
+                            Db::Blocks(_) => tr!("Wird direkt gelesen, ohne zu entpacken", "Read directly, without unpacking").into(),
+                        });
                 }
                 if let Some(h) = s.meta("hardlinks") {
                     ui.weak("· Hardlinks").on_hover_text(h.to_string());
@@ -835,18 +957,7 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (i, c) in items.iter().enumerate().take(300) {
                 let col = palette::ring(palette::hue_for(i, n), 0, true);
-                let r = ui
-                    .horizontal(|ui| {
-                        let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 4.5, if c.is_dir { col } else { palette::theme().weak });
-                        let name = if c.hidden() { RichText::new(&c.name).italics().color(palette::theme().weak) } else { RichText::new(&c.name) };
-                        let r = ui.add(egui::Label::new(name).truncate().sense(egui::Sense::click()));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(human(c.alloc));
-                        });
-                        r
-                    })
-                    .inner;
+                let r = sidelist::row(ui, &c.name, c.is_dir, c.hidden(), c.alloc, col);
                 if r.hovered() {
                     self.hover_list = Some(c.id);
                 }
@@ -971,8 +1082,8 @@ impl App {
                 ui.label(format!("{} ({})", db.display(), human(before)));
                 ui.label(format!("➡ {}", zst.display()));
                 ui.weak(tr!(
-                    "zstd, Stufe 9: typisch ~1/6 der Größe, dauert einige Sekunden.",
-                    "zstd, level 9: typically ~1/6 of the size, takes a few seconds."
+                    "zstd, Stufe 9: typisch ~1/5 der Größe, dauert einige Sekunden.",
+                    "zstd, level 9: typically ~1/5 of the size, takes a few seconds."
                 ));
                 ui.add_space(4.0);
                 if !in_place {
@@ -1094,9 +1205,7 @@ impl eframe::App for App {
             self.snapshots = data::find_snapshots(&self.set.snapshot_dir());
         }
         if let Some((root, method, threads)) = snap.start {
-            let out = newsnap::new_snapshot_path(&snap_dir, &root);
-            let compress = self.set.compress;
-            self.start_create(root.clone(), method, threads, out.clone(), compress, Done::Load(out), trf!("Neuer Snapshot {root}", "New snapshot {root}"));
+            self.create_new(root, method, threads);
         }
         let ch = self.prefs.ui(ctx, &mut self.set);
         if ch.look {
@@ -1198,7 +1307,9 @@ impl eframe::App for App {
                     }
                     View::Explorer => match explorer::table(ui, s, &mut self.ex, cur, &mut m) {
                         explorer::Action::Open(id) => self.open(id),
-                        explorer::Action::Locate(_) | explorer::Action::None => {}
+                        explorer::Action::File(id) => self.run(Cmd::Open(id), ctx),
+                        explorer::Action::Reveal(id) => self.run(Cmd::Reveal(id), ctx),
+                        explorer::Action::None => {}
                     },
                     View::Search => self.search_view(ui, &mut m),
                 }
@@ -1209,11 +1320,35 @@ impl eframe::App for App {
         for cmd in std::mem::take(&mut m.out) {
             self.run(cmd, ctx);
         }
+        // last, so that it never delays what is on the screen
+        self.update_names(ctx);
+    }
+}
+
+/// Folder given with `--scan`. For a drive Explorer passes `"C:\"`, where `\"` counts as a literal quote.
+fn scan_root(arg: &str) -> String {
+    match arg.strip_suffix('"') {
+        Some(s) => format!("{s}\\"),
+        None => arg.to_string(),
     }
 }
 
 fn main() -> eframe::Result {
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let mut path = args.next().map(PathBuf::from);
+    let mut scan = None;
+    // used by the Explorer context menu: scan a folder right after the start
+    if path.as_deref() == Some(Path::new("--scan")) {
+        path = None;
+        scan = args.next().map(|a| {
+            let root = scan_root(&a.to_string_lossy());
+            std::path::absolute(&root).map(|p| p.to_string_lossy().into_owned()).unwrap_or(root)
+        });
+        // Explorer starts us inside that folder, which would block deleting it
+        if let Some(dir) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+            let _ = std::env::set_current_dir(dir);
+        }
+    }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RusTreeSize")
@@ -1224,5 +1359,47 @@ fn main() -> eframe::Result {
             )),
         ..Default::default()
     };
-    eframe::run_native("rustreesize-gui", opts, Box::new(|cc| Ok(Box::new(App::new(cc, path)))))
+    eframe::run_native("rustreesize-gui", opts, Box::new(|cc| Ok(Box::new(App::new(cc, path, scan)))))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scan_argument_of_a_drive() {
+        assert_eq!(super::scan_root("C:\""), "C:\\");
+        assert_eq!(super::scan_root("D:\\Photos"), "D:\\Photos");
+    }
+
+    /// Like a deletion in the GUI, for a snapshot that is read directly
+    #[test]
+    fn changing_an_open_compressed_snapshot() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let rec = |id: u32, name: &str, size| rustreesize::scan::Rec {
+            id, parent: 0, name: name.into(), is_dir: id == 0, size, alloc: size, mtime: 0, attrs: 0, fid: 0,
+        };
+        let recs = [rec(0, "C:\\", 0), rec(1, "a", 10), rec(2, "b", 20)];
+        let db = dir.path().join("x.db");
+        rustreesize::db::write(&db, &recs, &rustreesize::db::aggregate(&recs), &[]).unwrap();
+        for name in ["x.trsnp", "y.db.zst"] {
+            let source = dir.path().join(name);
+            archive::compress(&db, &source, &|_, _| {}).unwrap();
+            let mut open = Snapshot::open(&source, false).unwrap();
+            let ph = Arc::new(Mutex::new(String::new()));
+
+            let edit = Edit::begin(&open.db, &source, &ph).unwrap();
+            let work = edit.db().to_path_buf();
+            rustreesize::db::patch(&work, 1, None).unwrap();
+            edit.finish(&source, &ph).unwrap();
+            assert!(!work.exists(), "nothing stays in the temp folder");
+            assert_eq!(open.children(0).total, 2, "the open snapshot is unchanged");
+
+            let Done::Refresh(Some(new)) = Edit::done(&open.db, &source) else { panic!("has to be replaced") };
+            archive::rename(&new, &source).unwrap();
+            let mut changed = Snapshot::open(&source, false).unwrap();
+            assert!(matches!(changed.db, Db::Blocks(_)));
+            assert_eq!(changed.children(0).items.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["b"]);
+            assert_eq!(changed.node(0).unwrap().alloc, 20);
+        }
+    }
 }

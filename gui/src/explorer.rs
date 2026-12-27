@@ -90,8 +90,10 @@ fn build(snap: &mut Snapshot, id: i64, depth: usize, share: f32, st: &State, out
 pub enum Action {
     None,
     Open(i64),
-    /// file: jump to the containing folder and select it
-    Locate(i64),
+    /// double-click on a file
+    File(i64),
+    /// middle-click on a file
+    Reveal(i64),
 }
 
 pub fn tree(ui: &mut egui::Ui, snap: &mut Snapshot, st: &mut State, cur: i64, m: &mut menu::Ctx) -> Action {
@@ -277,7 +279,11 @@ pub fn list(
                         st.selected = Some(n.id);
                     }
                     if r.double_clicked() {
-                        action = if n.is_dir { Action::Open(n.id) } else { Action::Locate(n.id) };
+                        action = if n.is_dir { Action::Open(n.id) } else { Action::File(n.id) };
+                    }
+                    if r.middle_clicked() && !n.is_dir {
+                        st.selected = Some(n.id);
+                        action = Action::Reveal(n.id);
                     }
                     menu::attach(&r, snap, n.id, m);
                 });

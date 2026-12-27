@@ -23,7 +23,7 @@ rm -f "${dist:?}/${name:?}.zip"
 makensis -V2 \
     -DVERSION="$VERSION" \
     -DVERSION4="${VERSION%%-*}.0" \
-    -DBINDIR="$bin" \
-    -DSRCDIR="$PWD" \
+    -DBINDIR="$bin/" \
+    -DSRCDIR="$PWD/" \
     -DOUTFILE="$dist/rustreesize-$VERSION-windows-x86_64-setup.exe" \
     packaging/windows/installer.nsi

@@ -8,10 +8,14 @@ description = "Fast parallel disk snapshots into SQLite with a query CLI (Window
 clap = { version = "4", features = ["derive"] }
 crossbeam-deque = "0.8"
 indicatif = "0.17"
+rayon = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
-zstd = { version = "0.13", features = ["zstdmt"] }
+zstd = "0.13"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 png = "0.17"
+
+[dev-dependencies]
+tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
