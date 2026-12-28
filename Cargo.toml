@@ -11,7 +11,7 @@ indicatif = "0.17"
 rayon = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
 zstd = "0.13"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 png = "0.17"
 
 [dev-dependencies]
