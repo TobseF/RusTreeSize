@@ -8,7 +8,7 @@ description = "Compares ways to read a compressed snapshot without unpacking it 
 [dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }
 zstd = { version = "0.13", features = ["zstdmt", "zdict_builder"] }
-zip = { version = "2", default-features = false }
+zip = { version = "9", default-features = false }
 lz4 = "1"
 libdeflater = "1"
 rayon = "1"
