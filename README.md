@@ -130,12 +130,22 @@ The installed variants use `%USERPROFILE%\.rustreesize\` (Windows) or `~/.rustre
 
 - **Tiles** (nested treemap), **Sunburst**, **Explorer** (tree + sortable detail table)
 - Click = zoom in, Backspace = one level up, mouse back/forward buttons (or Alt+←/→) = history, breadcrumbs at the top
-- Right-click (everywhere): Zoom in · Open · Show in file manager · Copy path · Rescan · Collect for deletion
+- Right-click (everywhere): Zoom in · Open · Show in file manager · Copy path · Rescan · Hide · Collect for deletion
 - "Rescan" scans the folder in the background and updates the snapshot at that place (including parent totals)
+- "Hide" in the context menu takes a file or folder out of all views, the search and all totals. Nothing on the drive or in the
+  snapshot is changed. A bar at the bottom lists what is hidden, to show it again. It is kept after a rescan, but not after
+  opening another snapshot or closing the program.
 - Delete list at the bottom: collected entries → "To recycle bin …" (with confirmation). Successfully deleted entries are removed from the snapshot.
   On Windows, Windows asks before permanently deleting files that are too large for the recycle bin.
   On Linux the freedesktop.org trash is used; whatever cannot be moved there stays in place.
 - Side list on the right: hovering highlights the tile, clicking navigates
+- Tile options above the tiles: names on/off, and colors by folder, by file type (extension) or by type group (videos, images,
+  backups, AI models, temporary files …). The type or group that takes the most space gets the first color of the theme.
+  Unknown types are gray. Files and folders that are too small for tiles of their own are summed up by type, so their area
+  still shows the right colors in the right proportion; the tooltip lists the types.
+- File types below the side list: total size and number of files of every type or type group in the current folder, with the
+  color of its tiles. Drag the title line to resize the panel; pushed all the way down (or clicked) it docks at the bottom.
+  A click on a type or type group searches for its files in the current folder.
 - "Open in Explorer" at the bottom opens the current folder in the file manager
 - Small entries are grouped as "N smaller" (dark tiles)
 - Hidden folders/files (Windows attribute, on Linux names starting with a dot) and their content are hatched (can be turned off), italic in lists

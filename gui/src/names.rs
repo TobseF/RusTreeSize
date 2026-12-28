@@ -4,6 +4,7 @@
 
 use regex::Regex;
 use rustreesize::archive::Db;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -50,6 +51,8 @@ pub struct Filter {
     pub min_bytes: u64,
     /// only below this folder
     pub under: Option<i64>,
+    /// without these entries and everything below them
+    pub excluded: HashSet<i64>,
 }
 
 impl NameIndex {
@@ -104,23 +107,35 @@ impl NameIndex {
         below
     }
 
+    /// For every id: is it one of these entries or below one of them?
+    fn with_below(&self, top: &HashSet<i64>) -> Vec<bool> {
+        let mut below = vec![false; self.id.last().map_or(0, |&n| n as usize + 1)];
+        for i in 0..self.id.len() {
+            let id = self.id[i];
+            below[id as usize] = top.contains(&i64::from(id)) || (i > 0 && below[self.parent[i] as usize]);
+        }
+        below
+    }
+
     /// Ids of the `limit` largest matches, largest first
     pub fn search(&self, re: &Regex, f: &Filter, limit: usize) -> Vec<i64> {
         let n = self.id.len();
         let below = f.under.map(|top| self.folders_below(top));
+        let excluded = (!f.excluded.is_empty()).then(|| self.with_below(&f.excluded));
         let part = n.div_ceil(thread::available_parallelism().map_or(4, |n| n.get())).max(1);
         let mut hits: Vec<usize> = thread::scope(|s| {
             let work: Vec<_> = (0..n)
                 .step_by(part)
                 .map(|from| {
                     // every thread needs its own copy, otherwise they wait for each other's buffers
-                    let (re, below) = (re.clone(), &below);
+                    let (re, below, excluded) = (re.clone(), &below, &excluded);
                     s.spawn(move || {
                         (from..(from + part).min(n))
                             .filter(|&i| {
                                 self.alloc[i] >= f.min_bytes
                                     && f.dirs.is_none_or(|d| d == self.is_dir[i])
                                     && below.as_ref().is_none_or(|b| i > 0 && b[self.parent[i] as usize])
+                                    && excluded.as_ref().is_none_or(|x| !x[self.id[i] as usize])
                                     && re.is_match(self.name(i))
                             })
                             .collect::<Vec<_>>()

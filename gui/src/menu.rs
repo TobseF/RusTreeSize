@@ -14,6 +14,7 @@ pub enum Cmd {
     CopyName(i64),
     Rescan(i64),
     Collect(i64),
+    Exclude(i64),
 }
 
 /// State the menu needs, and collected commands
@@ -50,6 +51,7 @@ pub fn items(ui: &mut egui::Ui, snap: &mut Snapshot, id: i64, m: &mut Ctx) {
     pick(ui, true, tr!("📋  Dateinamen kopieren", "📋  Copy file name"), Cmd::CopyName(id));
     let rescan_text = if n.is_dir { tr!("⟳  Erneut scannen", "⟳  Rescan") } else { tr!("⟳  Ordner erneut scannen", "⟳  Rescan folder") };
     pick(ui, !m.busy, rescan_text, Cmd::Rescan(id));
+    pick(ui, n.parent.is_some(), tr!("🚫  Ausblenden", "🚫  Hide"), Cmd::Exclude(id));
     let collect_text = if m.collected.contains(&id) {
         tr!("🗑  Bereits zum Löschen gesammelt", "🗑  Already collected for deletion")
     } else {

@@ -2,6 +2,7 @@
 //! rustreesize-gui: visualization of a rustreesize snapshot (tiles, sunburst, explorer).
 
 mod data;
+mod excludebar;
 mod explorer;
 mod host;
 mod menu;
@@ -17,6 +18,8 @@ mod recycle;
 use recycle::recycle;
 mod sunburst;
 mod treemap;
+mod typeindex;
+mod types;
 #[cfg(test)]
 mod uitest;
 
@@ -71,6 +74,15 @@ enum Done {
     Open(PathBuf),
     /// snapshot `db` was compressed to `zst`; remove the original if wanted, then load `zst`
     Compressed { db: PathBuf, zst: PathBuf, delete: bool },
+}
+
+/// Is `child` below the folder `parent`?
+fn is_under(child: &str, parent: &str) -> bool {
+    let sep = rustreesize::util::sep_of(parent);
+    // Windows paths are case insensitive, Linux paths are not
+    let fold = |s: &str| if sep == '/' { s.to_string() } else { s.to_lowercase() };
+    let p = fold(parent.trim_end_matches(sep));
+    fold(child).starts_with(&format!("{p}{sep}"))
 }
 
 /// Temporary file when a `.trsnp` is compressed in place
@@ -148,6 +160,8 @@ struct App {
     fwd: Vec<i64>,
     view: View,
     tiles: Option<(i64, egui::Rect, Vec<treemap::Tile>)>,
+    /// file types of a folder, for the panel and the colors of the tiles
+    legend: Option<(i64, types::ColorBy, types::Legend)>,
     segs: Option<(i64, Vec<sunburst::Seg>)>,
     ex: explorer::State,
     hover_list: Option<i64>,
@@ -196,6 +210,7 @@ impl App {
             fwd: vec![],
             view: View::Tiles,
             tiles: None,
+            legend: None,
             segs: None,
             ex: explorer::State::default(),
             hover_list: None,
@@ -274,6 +289,7 @@ impl App {
     fn invalidate_views(&mut self) {
         self.tiles = None;
         self.segs = None;
+        self.legend = None;
     }
 
     fn open(&mut self, id: i64) {
@@ -302,9 +318,14 @@ impl App {
         self.snap.as_mut().map(|s| s.node(id).is_some()).unwrap_or(false)
     }
 
+    /// Exists and is not hidden by the user
+    fn reachable(&mut self, id: i64) -> bool {
+        self.exists(id) && self.snap.as_mut().is_some_and(|s| !s.is_excluded(id))
+    }
+
     fn go_back(&mut self) {
         while let Some(b) = self.back.pop() {
-            if self.exists(b) {
+            if self.reachable(b) {
                 self.fwd.push(self.cur);
                 self.cur = b;
                 return;
@@ -314,7 +335,7 @@ impl App {
 
     fn go_fwd(&mut self) {
         while let Some(f) = self.fwd.pop() {
-            if self.exists(f) {
+            if self.reachable(f) {
                 self.back.push(self.cur);
                 self.cur = f;
                 return;
@@ -365,20 +386,35 @@ impl App {
                 self.start_rescan(target);
             }
             Cmd::Collect(id) => self.collect(id),
+            Cmd::Exclude(id) => {
+                let parent = s.node(id).and_then(|n| n.parent);
+                s.exclude(id);
+                self.excluded_changed();
+                // the current folder itself can be hidden too
+                if let Some(p) = parent.filter(|_| !self.reachable(self.cur)) {
+                    self.open(p);
+                }
+            }
+        }
+    }
+
+    fn excluded_changed(&mut self) {
+        self.invalidate_views();
+        self.hover_list = None;
+        if self.search_res.is_some() || self.search_job.is_some() {
+            // search again for the same text, without leaving the current view
+            let (typed, view) = (std::mem::replace(&mut self.search_text, self.searched_text.clone()), self.view);
+            self.start_search();
+            self.search_text = typed;
+            self.view = view;
         }
     }
 
     fn collect(&mut self, id: i64) {
         let Some(s) = self.snap.as_mut() else { return };
-        let Some(n) = s.node(id) else { return };
+        // with everything that is hidden, because that is deleted too
+        let Some(n) = s.raw_node(id) else { return };
         let path = s.full_path(id);
-        let is_under = |child: &str, parent: &str| {
-            let sep = rustreesize::util::sep_of(parent);
-            // Windows paths are case insensitive, Linux paths are not
-            let fold = |s: &str| if sep == '/' { s.to_string() } else { s.to_lowercase() };
-            let p = fold(parent.trim_end_matches(sep));
-            fold(child).starts_with(&format!("{p}{sep}"))
-        };
         // already covered by a parent folder?
         if self.trash.iter().any(|t| t.id == id || is_under(&path, &t.path)) {
             self.status = Some(tr!("Schon in der Löschliste (über einen übergeordneten Ordner).", "Already in the delete list (via a parent folder).").into());
@@ -557,6 +593,7 @@ impl App {
             regex: o.regex,
             kind: o.kind,
             under,
+            excluded: s.excluded().iter().map(|x| (x.id, x.path.clone())).collect(),
             min_bytes: (o.min_mb.max(0.0) * 1_048_576.0) as u64,
             limit: 5000,
         };
@@ -573,7 +610,12 @@ impl App {
             return;
         }
         match self.search_job.take().unwrap().join() {
-            Ok(Ok(r)) => self.search_res = Some(r),
+            Ok(Ok(mut r)) => {
+                if let Some(s) = &self.snap {
+                    r.items.iter_mut().for_each(|(n, _)| s.adjust(n));
+                }
+                self.search_res = Some(r);
+            }
             Ok(Err(e)) => self.search_error = Some(e),
             Err(_) => self.search_error = Some(tr!("Suche abgestürzt", "Search crashed").into()),
         }
@@ -589,6 +631,85 @@ impl App {
         s.update_names(self.set.search_in_ram && !changing);
         if s.names.loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    fn color_by(&self) -> types::ColorBy {
+        types::ColorBy::parse(&self.set.tile_colors)
+    }
+
+    /// Loads the file types, if they are visible somewhere
+    fn update_types(&mut self, ctx: &egui::Context) {
+        let changing = matches!(self.job, Some(Job { done: Done::Refresh(None), .. }));
+        let visible = match self.view {
+            View::Tiles => self.set.types_open || self.color_by() != types::ColorBy::Folder,
+            View::Sunburst => self.set.types_open,
+            _ => false,
+        };
+        let Some(s) = self.snap.as_mut() else { return };
+        if !visible || changing {
+            s.types.stop();
+            return;
+        }
+        if s.types.ready().is_none() && s.types.error().is_none() {
+            s.load_types();
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
+    }
+
+    /// The legend belongs to the current folder, so it has to be renewed before the tiles use it.
+    fn update_legend(&mut self) {
+        let by = self.color_by();
+        let Some(index) = self.snap.as_ref().and_then(|s| s.types.ready()) else { return };
+        if self.legend.as_ref().is_none_or(|(id, b, _)| (*id, *b) != (self.cur, by)) {
+            self.legend = Some((self.cur, by, types::Legend::new(index, self.cur, by)));
+            self.tiles = None;
+        }
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.set.save() {
+            self.status = Some(trf!("Speichern fehlgeschlagen: {e}", "Saving failed: {e}"));
+        }
+    }
+
+    /// Right side: content of the folder and below it the file types
+    fn side_panel(&mut self, ui: &mut egui::Ui, m: &mut menu::Ctx) {
+        let by = self.color_by();
+        let title = match by {
+            types::ColorBy::Group => tr!("Typgruppen", "Type groups"),
+            _ => tr!("Dateitypen", "File types"),
+        };
+        let full = ui.available_rect_before_wrap();
+        let sp = types::split(ui, full, title, &mut self.set.types_open, &mut self.set.types_height);
+        if sp.changed {
+            self.save_settings();
+        }
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(sp.above), |ui| self.side_list(ui, m));
+        let Some(body) = sp.body else { return };
+        let mut search = None;
+        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
+            if let Some(e) = self.snap.as_ref().and_then(|s| s.types.error()) {
+                ui.colored_label(palette::theme().danger, trf!("Fehler: {e}", "Error: {e}"));
+                return;
+            }
+            match &self.legend {
+                Some((id, b, l)) if (*id, *b) == (self.cur, by) => {
+                    search = types::list(ui, &l.entries, self.view == View::Tiles && by != types::ColorBy::Folder);
+                }
+                _ => {
+                    ui.weak(tr!("Wird berechnet …", "Calculating …"));
+                }
+            }
+        });
+        if let Some(s) = search {
+            self.search_text = s.text;
+            // the same files as in the panel: everything in the current folder
+            self.search_opts = search::Options { kind: search::Kind::Files, here: self.cur != 0, min_mb: 0.0, regex: s.regex };
+            // the hits of the search before do not belong to this text
+            self.search_res = None;
+            self.view = View::Search;
+            self.start_search();
         }
     }
 
@@ -746,6 +867,7 @@ impl App {
                     return;
                 }
                 let view = self.view;
+                let excluded = self.snap.as_ref().map(|s| s.excluded().to_vec()).unwrap_or_default();
                 self.snap = None; // close the connection, otherwise the file cannot be replaced
                 if let Err(e) = archive::rename(&tmp, &orig) {
                     let t = tmp.display();
@@ -761,6 +883,9 @@ impl App {
                 self.load(orig);
                 self.status = st.map(|m| trf!("Aktualisiert: {m}", "Updated: {m}"));
                 self.view = view;
+                if let Some(s) = self.snap.as_mut() {
+                    s.exclude_again(&excluded);
+                }
                 if let Some(id) = self.snap.as_ref().and_then(|s| s.find_path(&keep)) {
                     self.open(id);
                     self.back.clear();
@@ -783,7 +908,7 @@ impl App {
 
     /// Replaces the file of the open snapshot by its changed version `new` and opens that, in the same place
     fn replace_open(&mut self, new: &Path) -> bool {
-        let Some(source) = self.snap.take().map(|s| s.source) else { return false }; // closes the file
+        let Some((source, excluded)) = self.snap.take().map(|s| (s.source.clone(), s.excluded().to_vec())) else { return false }; // closes the file
         if let Err(e) = archive::rename(new, &source) {
             let t = new.display();
             self.status = Some(trf!(
@@ -793,7 +918,10 @@ impl App {
         }
         // not `load`: position, history and delete list stay
         match Snapshot::open(&source, false) {
-            Ok(s) => self.snap = Some(s),
+            Ok(mut s) => {
+                s.exclude_again(&excluded);
+                self.snap = Some(s);
+            }
             Err(e) => self.error = Some(e),
         }
         self.snap.is_some()
@@ -938,6 +1066,8 @@ impl App {
     }
 
     fn side_list(&mut self, ui: &mut egui::Ui, m: &mut menu::Ctx) {
+        // while the colors of the tiles stand for file types, folders have none
+        let by_folder = self.view != View::Tiles || self.color_by() == types::ColorBy::Folder;
         let Some(s) = self.snap.as_mut() else { return };
         let Some(me) = s.node(self.cur) else { return };
         let kids = s.children(self.cur);
@@ -956,7 +1086,7 @@ impl App {
         self.hover_list = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (i, c) in items.iter().enumerate().take(300) {
-                let col = palette::ring(palette::hue_for(i, n), 0, true);
+                let col = if by_folder { palette::ring(palette::hue_for(i, n), 0, true) } else { palette::theme().weak };
                 let r = sidelist::row(ui, &c.name, c.is_dir, c.hidden(), c.alloc, col);
                 if r.hovered() {
                     self.hover_list = Some(c.id);
@@ -1036,6 +1166,11 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
+                let excluded = self.snap.as_ref().map(|s| s.excluded()).unwrap_or_default();
+                if excluded.iter().any(|x| self.trash.iter().any(|t| x.path == t.path || is_under(&x.path, &t.path))) {
+                    ui.colored_label(palette::theme().warn, tr!("Ausgeblendete Einträge darin werden mit gelöscht.", "Hidden entries in it are deleted too."));
+                    ui.add_space(4.0);
+                }
                 ui.weak(if cfg!(windows) {
                     tr!(
                         "Ist ein Eintrag zu groß für den Papierkorb, fragt Windows vor dem endgültigen Löschen nach.",
@@ -1195,6 +1330,22 @@ impl eframe::App for App {
             });
         }
 
+        if let Some(s) = self.snap.as_mut().filter(|s| !s.excluded().is_empty()) {
+            let action = egui::TopBottomPanel::bottom("excluded").show(ctx, |ui| {
+                ui.add_space(3.0);
+                let action = excludebar::show(ui, s.excluded());
+                ui.add_space(3.0);
+                action
+            });
+            if let Some(a) = action.inner {
+                match a {
+                    excludebar::Action::Show(i) => s.include(i),
+                    excludebar::Action::ShowAll => s.include_all(),
+                }
+                self.excluded_changed();
+            }
+        }
+
         let snap_dir = self.set.snapshot_dir();
         let snap = self.newsnap.ui(ctx, &snap_dir, &self.snapshots, self.job.is_some());
         if let Some(dir) = snap.snapshot_dir {
@@ -1241,10 +1392,11 @@ impl eframe::App for App {
         }
 
         let mut m = self.menu_ctx();
+        self.update_legend();
 
         match self.view {
             View::Tiles | View::Sunburst => {
-                egui::SidePanel::right("list").default_width(320.0).resizable(true).show(ctx, |ui| self.side_list(ui, &mut m));
+                egui::SidePanel::right("list").default_width(320.0).resizable(true).show(ctx, |ui| self.side_panel(ui, &mut m));
             }
             View::Explorer => {
                 egui::SidePanel::left("tree").default_width(430.0).resizable(true).show(ctx, |ui| {
@@ -1260,6 +1412,12 @@ impl eframe::App for App {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette::bg()).inner_margin(8.0))
             .show(ctx, |ui| {
+                let mut by = self.color_by();
+                if self.view == View::Tiles && treemap::options(ui, &mut self.set.tile_names, &mut by) {
+                    self.set.tile_colors = by.id().into();
+                    self.tiles = None;
+                    self.save_settings();
+                }
                 let rect = ui.available_rect_before_wrap();
                 let cur = self.cur;
                 let hl = self.hover_list;
@@ -1270,12 +1428,16 @@ impl eframe::App for App {
                             Some((id, r, _)) => *id != cur || (r.width() - rect.width()).abs() > 0.5 || (r.height() - rect.height()).abs() > 0.5 || r.min != rect.min,
                             None => true,
                         };
+                        // neutral until the types are loaded; a legend of another mode would only flash up
+                        let none = types::Legend::default();
+                        let legend = self.legend.as_ref().filter(|(_, b, _)| *b == by).map_or(&none, |(_, _, l)| l);
+                        let look = treemap::Look { names: self.set.tile_names, types: (by != types::ColorBy::Folder).then_some(legend) };
                         if stale {
-                            let t = treemap::layout(s, cur, rect);
+                            let t = treemap::layout(s, cur, rect, look);
                             self.tiles = Some((cur, rect, t));
                         }
                         let tiles = &self.tiles.as_ref().unwrap().2;
-                        let (action, hovered, resp) = treemap::show(ui, s, tiles, rect, hl);
+                        let (action, hovered, resp) = treemap::show(ui, s, tiles, rect, look, hl);
                         if resp.secondary_clicked() {
                             self.menu_target = hovered;
                         }
@@ -1321,6 +1483,7 @@ impl eframe::App for App {
             self.run(cmd, ctx);
         }
         // last, so that it never delays what is on the screen
+        self.update_types(ctx);
         self.update_names(ctx);
     }
 }

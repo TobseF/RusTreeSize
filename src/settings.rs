@@ -26,6 +26,13 @@ pub struct Settings {
     pub hatch_hidden: bool,
     /// keep the names of the open snapshot in RAM for a fast search
     pub search_in_ram: bool,
+    /// tile view: show names and sizes on the tiles
+    pub tile_names: bool,
+    /// tile view: "folder", "type" (extension) or "group" (videos, images, ...)
+    pub tile_colors: String,
+    /// panel with the file types: open or docked at the bottom, and its height in points
+    pub types_open: bool,
+    pub types_height: f32,
     /// location of the INI file
     pub file: PathBuf,
     /// is the INI next to the exe?
@@ -72,6 +79,10 @@ impl Settings {
             disk_cache: false,
             hatch_hidden: true,
             search_in_ram: true,
+            tile_names: true,
+            tile_colors: "folder".into(),
+            types_open: true,
+            types_height: 260.0,
             file,
             portable,
         }
@@ -120,6 +131,14 @@ impl Settings {
                 "disk_cache" => self.disk_cache = flag(v),
                 "hatch_hidden" => self.hatch_hidden = flag(v),
                 "search_in_ram" => self.search_in_ram = flag(v),
+                "tile_names" => self.tile_names = flag(v),
+                "tile_colors" => self.tile_colors = v.to_ascii_lowercase(),
+                "types_open" => self.types_open = flag(v),
+                "types_height" => {
+                    if let Some(h) = v.parse::<f32>().ok().filter(|h| h.is_finite()) {
+                        self.types_height = h;
+                    }
+                }
                 _ => {}
             }
         }
@@ -145,8 +164,15 @@ impl Settings {
              disk_cache={}\n\
              hatch_hidden={}\n\
              ; keep the names of the open snapshot in RAM for a fast search (about 60 MB per million entries)\n\
-             search_in_ram={}\n",
-            self.language, self.theme, self.snapshot_dir, self.threads, self.scan_method.id(), self.compress, self.disk_cache, self.hatch_hidden, self.search_in_ram
+             search_in_ram={}\n\
+             ; tile view: names on the tiles; colors by folder | type | group\n\
+             tile_names={}\n\
+             tile_colors={}\n\
+             ; panel with the file types: open or docked at the bottom\n\
+             types_open={}\n\
+             types_height={:.0}\n",
+            self.language, self.theme, self.snapshot_dir, self.threads, self.scan_method.id(), self.compress, self.disk_cache, self.hatch_hidden, self.search_in_ram,
+            self.tile_names, self.tile_colors, self.types_open, self.types_height
         )
     }
 
@@ -196,6 +222,10 @@ mod tests {
         a.disk_cache = true;
         a.compress = false;
         a.theme = "paper".into();
+        a.tile_names = false;
+        a.tile_colors = "group".into();
+        a.types_open = false;
+        a.types_height = 333.0;
         let mut b = Settings::defaults("x.ini".into(), true);
         b.parse(&a.render());
         assert_eq!(a, b);

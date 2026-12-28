@@ -108,7 +108,8 @@ pub fn aggregate(recs: &[Rec]) -> Agg {
     Agg { size, alloc, files, dirs, newest, paths, links, dup, hardlink_saved, hardlink_files }
 }
 
-fn ext_of(name: &str) -> Option<String> {
+/// File extension as in the column `ext`
+pub fn ext_of(name: &str) -> Option<String> {
     let pos = name.rfind('.')?;
     let e = &name[pos + 1..];
     if pos == 0 || e.is_empty() || e.len() > 16 || e.contains(' ') {

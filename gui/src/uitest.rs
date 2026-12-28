@@ -6,12 +6,15 @@ use crate::data::Snapshot;
 use crate::host::Host;
 use crate::newsnap::{Dialog, Drive};
 use crate::search::Options;
+use crate::typeindex::TypeIndex;
+use crate::types::{self, ColorBy, Legend};
 use crate::{explorer, menu, palette, pathbar, sunburst, treemap};
 use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::{Harness, SnapshotOptions};
 use rustreesize::scan::{Method, Rec};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const MB: u64 = 1 << 20;
@@ -114,6 +117,9 @@ struct State {
     chart: Chart,
     cur: i64,
     rect: Rect,
+    names: bool,
+    /// colors by file type instead of by folder
+    legend: Option<Legend>,
     snap: Snapshot,
     // after `snap`: Windows cannot remove the folder while the database is open
     _dir: tempfile::TempDir,
@@ -127,8 +133,9 @@ impl State {
                 self.rect = ui.available_rect_before_wrap();
                 match self.chart {
                     Chart::Tiles => {
-                        let tiles = treemap::layout(&mut self.snap, self.cur, self.rect);
-                        if let treemap::Action::Open(id) = treemap::show(ui, &mut self.snap, &tiles, self.rect, None).0 {
+                        let look = treemap::Look { names: self.names, types: self.legend.as_ref() };
+                        let tiles = treemap::layout(&mut self.snap, self.cur, self.rect, look);
+                        if let treemap::Action::Open(id) = treemap::show(ui, &mut self.snap, &tiles, self.rect, look, None).0 {
                             self.cur = id;
                         }
                     }
@@ -152,7 +159,7 @@ impl Scene {
     fn new(chart: Chart, theme: &str, tree: &Tree) -> Self {
         let look = set_look(theme, "en");
         let (snap, dir) = tree.open();
-        let state = State { chart, cur: 0, rect: Rect::NOTHING, snap, _dir: dir };
+        let state = State { chart, cur: 0, rect: Rect::NOTHING, names: true, legend: None, snap, _dir: dir };
         let mut h = Harness::builder().with_size([800.0, 500.0]).build_state(|ctx, s: &mut State| s.ui(ctx), state);
         palette::apply(&h.ctx);
         h.run();
@@ -171,7 +178,8 @@ impl Scene {
 
     fn click_tile(&mut self, name: &str) {
         let s = self.h.state_mut();
-        let tiles = treemap::layout(&mut s.snap, s.cur, s.rect);
+        let look = treemap::Look { names: s.names, types: s.legend.as_ref() };
+        let tiles = treemap::layout(&mut s.snap, s.cur, s.rect, look);
         let t = tiles.iter().find(|t| t.label == name).unwrap_or_else(|| panic!("no tile {name:?}"));
         // the header line belongs to the folder itself, below it are its children
         let pos = t.rect.left_top() + egui::vec2(10.0, 8.0);
@@ -207,6 +215,268 @@ fn tiles_click_zooms_in() {
 }
 
 #[test]
+fn tiles_without_names() {
+    let mut s = Scene::new(Chart::Tiles, "hazelnut", &sample());
+    s.h.state_mut().names = false;
+    s.h.run();
+    s.check("tiles/no_names");
+    // the strip of a folder can still be clicked
+    let st = s.h.state_mut();
+    let look = treemap::Look { names: false, types: None };
+    let tiles = treemap::layout(&mut st.snap, 0, st.rect, look);
+    let users = tiles.iter().find(|t| t.label == "Users").unwrap().rect;
+    s.click(users.left_top() + egui::vec2(10.0, 3.0));
+    assert_eq!(s.cur_path(), "C:\\Users");
+}
+
+#[test]
+fn tiles_colored_by_type_and_group() {
+    for (theme, by, image) in [
+        ("hazelnut", ColorBy::Type, "tiles/by_type"),
+        ("hazelnut", ColorBy::Group, "tiles/by_group"),
+        ("paper", ColorBy::Group, "tiles/by_group_paper"),
+    ] {
+        let mut s = Scene::new(Chart::Tiles, theme, &sample());
+        let index = load_types(&mut s.h.state_mut().snap);
+        s.h.state_mut().legend = Some(Legend::new(&index, 0, by));
+        s.h.run();
+        s.check(image);
+    }
+}
+
+// ---------- File types ----------
+
+fn load_types(snap: &mut Snapshot) -> Rc<TypeIndex> {
+    loop {
+        snap.load_types();
+        assert_eq!(snap.types.error(), None);
+        if let Some(x) = snap.types.ready() {
+            return x.clone();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn types_of_the_snapshot_and_of_a_folder() {
+    let (mut snap, dir) = sample().open();
+    let packed = dir.path().join("packed.trsnp");
+    rustreesize::archive::compress(&dir.path().join("synthetic.db"), &packed, &|_, _| {}).unwrap();
+    let mut packed = Snapshot::open(&packed, false).unwrap();
+    let windows = snap.find_path("C:\\Windows").unwrap();
+    for s in [&mut snap, &mut packed] {
+        let index = load_types(s);
+        let stats = |id| index.stats(id).into_iter().map(|t| (index.ext(t.ext).to_string(), t.files, t.alloc)).collect::<Vec<_>>();
+        let all = stats(0);
+        assert_eq!(all.iter().map(|t| t.2).sum::<u64>(), s.node(0).unwrap().alloc);
+        assert_eq!(all[0], ("mp4".into(), 1, 18 * GB));
+        assert_eq!(all.iter().find(|t| t.0 == "dat").unwrap().1, 2000);
+        assert_eq!(stats(windows), [("cab".into(), 1, 8 * GB), ("dll".into(), 1, 4 * GB)], "a hardlink counts once");
+    }
+}
+
+/// A click on a type has to find exactly the files that were counted.
+#[test]
+fn types_search_finds_the_counted_files() {
+    let mut t = sample();
+    for name in ["README", ".gitignore", "a.b.MP4", "notmp4", "x.mp4.txt"] {
+        t.file(0, name, MB);
+    }
+    let (mut snap, _dir) = t.open();
+    let index = load_types(&mut snap);
+    for by in [ColorBy::Type, ColorBy::Group] {
+        for e in Legend::new(&index, 0, by).entries {
+            let Some(s) = e.search else { continue };
+            let kind = crate::search::Kind::Files;
+            let p = crate::search::Params { text: s.text, regex: s.regex, kind, under: None, excluded: vec![], min_bytes: 0, limit: 5000 };
+            let hits = crate::search::run(snap.db.clone(), None, p).unwrap().items;
+            assert_eq!(hits.iter().filter(|(n, _)| !n.dup).count() as u64, e.files, "{}", e.label);
+        }
+    }
+}
+
+/// Closing the snapshot must not wait for a running query.
+#[test]
+fn types_loading_can_be_stopped() {
+    let (mut snap, _dir) = sample().open();
+    snap.load_types();
+    snap.types.stop();
+    assert!(snap.types.ready().is_none());
+    load_types(&mut snap);
+    snap.types.stop();
+    assert!(snap.types.ready().is_some(), "a finished index is kept");
+}
+
+/// A folder with more photos than can be shown, or even loaded, and folders that are too small to be divided
+fn photos() -> Tree {
+    let mut t = Tree::new("C:\\");
+    let camera = t.dir(0, "100CANON");
+    for i in 0..4000u64 {
+        t.file(camera, &format!("IMG_{i:04}.JPG"), 6 * MB + i);
+        t.file(camera, &format!("IMG_{i:04}.CR2"), 18 * MB + i);
+    }
+    let small = t.dir(0, "projects");
+    for i in 0..60u64 {
+        let d = t.dir(small, &format!("project {i}"));
+        let sub = t.dir(d, "sub");
+        t.file(sub, "clip.mp4", 100 * MB);
+        t.file(d, "backup.zip", 50 * MB);
+        t.file(d, "notes", MB);
+    }
+    t
+}
+
+/// No neutral boxes: what is too small for a tile of its own still has the color of its type.
+#[test]
+fn tiles_summarized_files_keep_their_colors() {
+    let mut s = Scene::new(Chart::Tiles, "hazelnut", &photos());
+    let index = load_types(&mut s.h.state_mut().snap);
+    s.h.state_mut().legend = Some(Legend::new(&index, 0, ColorBy::Type));
+    s.h.run();
+    let st = s.h.state_mut();
+    let legend = st.legend.as_ref().unwrap();
+    let tiles = treemap::layout(&mut st.snap, 0, st.rect, treemap::Look { names: true, types: Some(legend) });
+    let mix = |t: &treemap::Tile| t.mix.iter().map(|m| (legend.entries[m.entry as usize].label.clone(), m.alloc)).collect::<Vec<_>>();
+
+    // together with the files that have tiles, nothing is missing
+    let camera = tiles.iter().find(|t| t.label == "100CANON").unwrap();
+    let rest = tiles.iter().find(|t| t.kind == treemap::Kind::Rest && t.id == camera.id).unwrap();
+    assert_eq!(rest.mix.iter().map(|m| m.alloc).sum::<u64>(), rest.alloc);
+    let mut sum = std::collections::HashMap::new();
+    let single = tiles.iter().filter(|t| t.label.starts_with("IMG_"));
+    for (label, alloc) in single.map(|t| (t.label[8..].to_lowercase(), t.alloc)).chain(mix(rest)) {
+        *sum.entry(label).or_insert(0) += alloc;
+    }
+    let odd = 3999 * 4000 / 2;
+    assert_eq!(sum, [(".jpg".to_string(), 24_000 * MB + odd), (".cr2".to_string(), 72_000 * MB + odd)].into());
+
+    let project = tiles.iter().find(|t| t.label == "project 7").unwrap();
+    assert_eq!(mix(project), [(".mp4".into(), 100 * MB), (".zip".into(), 50 * MB), ("no extension".into(), MB)]);
+    // the areas fill the tile in proportion
+    let area = |r: Rect| f64::from(r.width() * r.height());
+    let part = area(project.mix[0].rect) / area(project.rect.shrink(0.5));
+    assert!((0.64..0.69).contains(&part), "{part}");
+    s.check("tiles/summarized");
+}
+
+#[test]
+fn tile_options() {
+    let _look = set_look("hazelnut", "en");
+    let mut h = Harness::builder().with_size([420.0, 40.0]).build_state(
+        |ctx, (names, by, changes): &mut (bool, ColorBy, u32)| {
+            egui::CentralPanel::default().show(ctx, |ui| *changes += u32::from(treemap::options(ui, names, by)));
+        },
+        (true, ColorBy::Folder, 0),
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    for (label, expected) in [
+        ("Names", (false, ColorBy::Folder, 1)),
+        ("File type", (false, ColorBy::Type, 2)),
+        ("Type group", (false, ColorBy::Group, 3)),
+    ] {
+        // the tooltip covers the button in its first frame, so move there before the click
+        h.get_by_label(label).hover();
+        h.run();
+        h.get_by_label(label).simulate_click();
+        h.run();
+        assert_eq!(*h.state(), expected);
+    }
+    h.input_mut().events.push(Event::PointerGone);
+    h.run();
+    check(&mut h, "types/options");
+}
+
+struct PanelState {
+    open: bool,
+    height: f32,
+    saved: u32,
+    legend: Legend,
+    search: Option<types::Search>,
+}
+
+#[test]
+fn types_panel_is_resized_and_docked() {
+    let _look = set_look("hazelnut", "en");
+    let (mut snap, _dir) = sample().open();
+    let legend = Legend::new(&load_types(&mut snap), 0, ColorBy::Group);
+    let mut h = Harness::builder().with_size([320.0, 500.0]).build_state(
+        |ctx, s: &mut PanelState| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let full = ui.available_rect_before_wrap();
+                let sp = types::split(ui, full, "Type groups", &mut s.open, &mut s.height);
+                s.saved += u32::from(sp.changed);
+                ui.painter().rect_filled(sp.above, 0.0, palette::bg());
+                if let Some(body) = sp.body {
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(body), |ui| {
+                        s.search = types::list(ui, &s.legend.entries, true).or(s.search.take());
+                    });
+                }
+            });
+        },
+        PanelState { open: true, height: 200.0, saved: 0, legend, search: None },
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    check(&mut h, "types/panel");
+    for (label, expected) in [
+        ("Videos", Some((r"\.(mp4|mkv)$", true))),
+        ("Archives", Some(("*.cab", false))),
+        ("Other", None),
+    ] {
+        h.state_mut().search = None;
+        h.get_by_label(label).hover();
+        h.run();
+        h.get_by_label(label).simulate_click();
+        h.run();
+        assert_eq!(h.state().search.as_ref().map(|s| (s.text.as_str(), s.regex)), expected, "{label}");
+    }
+    h.input_mut().events.push(Event::PointerGone);
+    h.run();
+    let title_y = |h: &Harness<'_, PanelState>| h.get_by_label("Type groups").raw_bounds().map(|b| (b.y0 + b.y1) as f32 / 2.0).unwrap();
+    let drag = |h: &mut Harness<'_, PanelState>, to: f32| {
+        let button = |y, pressed| Event::PointerButton { pos: egui::pos2(100.0, y), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let from = title_y(h);
+        for e in [
+            Event::PointerMoved(egui::pos2(100.0, from)),
+            button(from, true),
+            Event::PointerMoved(egui::pos2(100.0, (from + to) / 2.0)),
+            Event::PointerMoved(egui::pos2(100.0, to)),
+            button(to, false),
+            Event::PointerGone,
+        ] {
+            h.input_mut().events.push(e);
+            h.step();
+        }
+        h.run();
+    };
+
+    let from = title_y(&h);
+    drag(&mut h, from - 50.0);
+    assert!((h.state().height - 250.0).abs() < 1.0, "{}", h.state().height);
+    assert_eq!(h.state().saved, 1, "only at the end");
+
+    drag(&mut h, 495.0);
+    assert!(!h.state().open);
+    assert!((h.state().height - 250.0).abs() < 1.0, "comes back with the old height");
+    assert!(h.query_by_label("Videos").is_none());
+    check(&mut h, "types/panel_docked");
+
+    h.get_by_label("Type groups").simulate_click();
+    h.run();
+    assert!(h.state().open);
+    h.get_by_label("Videos");
+    h.get_by_label("Type groups").simulate_click();
+    h.run();
+    assert!(!h.state().open);
+
+    // pulled up out of the docked state, but the list above keeps some space
+    drag(&mut h, 10.0);
+    assert!(h.state().open);
+    assert!(title_y(&h) > 100.0, "{}", title_y(&h));
+}
+
+#[test]
 fn sunburst_overview() {
     Scene::new(Chart::Sunburst, "hazelnut", &sample()).check("sunburst/overview");
 }
@@ -215,10 +485,157 @@ fn sunburst_overview() {
 #[test]
 fn hardlink_is_shown_once() {
     let (mut snap, _dir) = sample().open();
-    let tiles = treemap::layout(&mut snap, 0, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)));
+    let tiles = treemap::layout(&mut snap, 0, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)), treemap::Look { names: true, types: None });
     let has = |name: &str| tiles.iter().any(|t| t.label == name);
     assert!(has("shell32.dll"));
     assert!(!has("shell32-link.dll"));
+}
+
+// ---------- Hiding entries ----------
+
+/// Names and totals of everything that is left, which have to fit together in every folder
+fn visible(snap: &mut Snapshot, id: i64, out: &mut Vec<String>) {
+    let me = snap.node(id).unwrap();
+    out.push(me.name.clone());
+    if !me.is_dir {
+        return;
+    }
+    let kids = snap.children(id);
+    assert_eq!(kids.total, kids.items.len() + kids.rest_count);
+    assert!(kids.items.windows(2).all(|w| w[0].alloc >= w[1].alloc), "sorted by size");
+    if kids.rest_count == 0 {
+        assert_eq!(kids.rest_alloc, 0, "{}", me.name);
+        assert_eq!(me.files, kids.items.iter().map(|n| if n.is_dir { n.files } else { 1 }).sum::<u64>(), "{}", me.name);
+        assert_eq!(me.dirs, kids.items.iter().map(|n| if n.is_dir { n.dirs + 1 } else { 0 }).sum::<u64>(), "{}", me.name);
+    }
+    for n in &kids.items {
+        visible(snap, n.id, out);
+    }
+}
+
+fn find(snap: &mut Snapshot, folder: &str, name: &str) -> i64 {
+    let p = snap.find_path(folder).unwrap();
+    snap.children(p).items.iter().find(|n| n.name == name).unwrap_or_else(|| panic!("no {name}")).id
+}
+
+#[test]
+fn exclude_removes_entries_from_all_views() {
+    let (mut snap, dir) = sample().open();
+    let check = |snap: &mut Snapshot, gone: &[&str], alloc: u64| {
+        let mut names = Vec::new();
+        visible(snap, 0, &mut names);
+        for g in gone {
+            assert!(!names.iter().any(|n| n == g), "{g} is still there");
+        }
+        assert_eq!(snap.node(0).unwrap().alloc, alloc);
+        // the types and the tiles come from different sources than the lists
+        let index = load_types(snap);
+        assert_eq!(index.stats(0).iter().map(|s| s.alloc).sum::<u64>(), alloc);
+        let tiles = treemap::layout(snap, 0, Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 500.0)), treemap::Look { names: true, types: None });
+        assert_eq!(tiles.iter().filter(|t| t.depth == 0).map(|t| t.alloc).sum::<u64>(), alloc);
+        assert!(!tiles.iter().any(|t| gone.contains(&t.label.as_str())));
+        assert_eq!(sunburst::layout(snap, 0).iter().any(|s| gone.contains(&s.label.as_str())), false);
+        let excluded = snap.excluded().iter().map(|x| (x.id, x.path.clone())).collect();
+        let kind = crate::search::Kind::All;
+        let p = crate::search::Params { text: "*".into(), regex: false, kind, under: None, excluded, min_bytes: 0, limit: 5000 };
+        let mut hits: Vec<_> = crate::search::run(snap.db.clone(), None, p).unwrap().items.into_iter().map(|x| x.0.name).collect();
+        hits.sort();
+        names.sort();
+        assert_eq!(hits, names);
+    };
+    let all = snap.node(0).unwrap().alloc;
+    check(&mut snap, &[], all);
+
+    // a file, before and after the types are loaded
+    let mp4 = find(&mut snap, "C:\\Users\\anna\\Videos", "holiday.mp4");
+    snap.exclude(mp4);
+    check(&mut snap, &["holiday.mp4"], all - 18 * GB);
+    // a folder next to it, and the additional name of a hardlink, which takes no space
+    let app = find(&mut snap, "C:\\Users\\anna", "AppData");
+    let link = find(&mut snap, "C:\\Windows\\WinSxS", "shell32-link.dll");
+    snap.exclude(app);
+    snap.exclude(link);
+    check(&mut snap, &["holiday.mp4", "AppData", "cache.bin", "index.db", "shell32-link.dll"], all - 30 * GB);
+    assert!(snap.is_excluded(app) && !snap.is_excluded(0));
+
+    // the folder above replaces both
+    let anna = find(&mut snap, "C:\\Users", "anna");
+    snap.exclude(anna);
+    assert_eq!(snap.excluded().iter().map(|x| (x.name.as_str(), x.alloc)).collect::<Vec<_>>(), [("shell32-link.dll", 0), ("anna", 36 * GB)]);
+    assert!(snap.is_excluded(mp4));
+    snap.exclude(mp4);
+    assert_eq!(snap.excluded().len(), 2, "already hidden");
+    check(&mut snap, &["anna", "holiday.mp4"], all - 36 * GB);
+
+    // a rescan changes the ids
+    let windows = snap.find_path("C:\\Windows").unwrap();
+    let mut t = Tree::new("C:\\Windows");
+    let sxs = t.dir(0, "WinSxS");
+    t.file(sxs, "new.dll", GB);
+    t.file(sxs, "shell32-link.dll", 4 * GB);
+    let db = dir.path().join("synthetic.db");
+    rustreesize::db::patch(&db, windows, Some((&t.0, &rustreesize::db::aggregate(&t.0)))).unwrap();
+    snap.invalidate();
+    assert_eq!(snap.excluded().len(), 2);
+    let rescanned = all - 12 * GB + 5 * GB;
+    check(&mut snap, &["anna", "shell32-link.dll"], rescanned - 40 * GB);
+
+    let anna = snap.excluded().iter().position(|x| x.name == "anna").unwrap();
+    snap.include(anna);
+    check(&mut snap, &["shell32-link.dll"], rescanned - 4 * GB);
+    snap.include_all();
+    check(&mut snap, &[], rescanned);
+}
+
+#[test]
+fn exclude_menu_and_bar() {
+    let _look = set_look("hazelnut", "en");
+    let (snap, _dir) = sample().open();
+    let mut h = Harness::builder().with_size([700.0, 420.0]).build_state(
+        |ctx, snap: &mut Snapshot| {
+            egui::TopBottomPanel::bottom("bar").show(ctx, |ui| match crate::excludebar::show(ui, snap.excluded()) {
+                Some(crate::excludebar::Action::Show(i)) => snap.include(i),
+                Some(crate::excludebar::Action::ShowAll) => snap.include_all(),
+                None => {}
+            });
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let mut m = menu::Ctx { busy: false, collected: Default::default(), out: Vec::new() };
+                explorer::table(ui, snap, &mut explorer::State::default(), 0, &mut m);
+                for c in m.out {
+                    if let menu::Cmd::Exclude(id) = c {
+                        snap.exclude(id);
+                    }
+                }
+            });
+        },
+        snap,
+    );
+    palette::apply(&h.ctx);
+    h.run();
+    for name in ["🗋 pagefile.sys", "🗀 Windows"] {
+        h.get_by_label(name).hover();
+        h.run();
+        let pos = h.ctx.input(|i| i.pointer.latest_pos()).unwrap();
+        for pressed in [true, false] {
+            h.input_mut().events.push(Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+            h.step();
+        }
+        h.run();
+        h.get_by_label("🚫  Hide").simulate_click();
+        h.run();
+        assert!(h.query_by_label(name).is_none(), "{name}");
+    }
+    h.input_mut().events.push(Event::PointerGone);
+    h.run();
+    check(&mut h, "exclude/bar");
+    // the last one is the first in the bar
+    h.query_all_by_label("✖").next().unwrap().simulate_click();
+    h.run();
+    h.get_by_label("🗀 Windows");
+    assert!(h.query_by_label("🗋 pagefile.sys").is_none());
+    h.get_by_label("Show all").simulate_click();
+    h.run();
+    h.get_by_label("🗋 pagefile.sys");
 }
 
 // ---------- "New snapshot" dialog ----------

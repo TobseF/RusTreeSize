@@ -265,6 +265,30 @@ pub fn tile(hue: f32, depth: u32, is_dir: bool) -> Color32 {
     Hsva::new(b.h, s.clamp(0.12, 1.0), v.clamp(0.0, 1.0), 1.0).into()
 }
 
+/// Color of the file type with this rank by size, 0 = largest.
+/// After the colors of the theme come darker variants of them, and then no own colors anymore.
+pub fn type_color(rank: usize) -> Color32 {
+    let t = theme();
+    let n = t.colors.len();
+    match rank / n {
+        0 => t.colors[rank],
+        1 => mix(t.colors[rank - n], Color32::BLACK, 0.42),
+        _ => other_type(),
+    }
+}
+
+/// Files without a type of their own; lighter than the summarized small entries
+pub fn other_type() -> Color32 {
+    let t = theme();
+    mix(t.rest, t.text, 0.25)
+}
+
+/// Folders while the colors stand for file types
+pub fn neutral_folder(depth: u32) -> Color32 {
+    let t = theme();
+    mix(t.panel, t.text, 0.05 + 0.015 * depth.min(8) as f32)
+}
+
 /// Sunburst: ring depth makes the color lighter
 pub fn ring(hue: f32, depth: u32, is_dir: bool) -> Color32 {
     ring_in(theme(), hue, depth, is_dir)

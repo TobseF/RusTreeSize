@@ -9,6 +9,7 @@ use regex::{Regex, RegexBuilder};
 use rusqlite::{functions::FunctionFlags, types::Value, Connection};
 use rustreesize::archive::Db;
 use rustreesize::{tr, trf};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -96,6 +97,8 @@ pub struct Params {
     pub kind: Kind,
     /// only below this folder (id and path from the snapshot)
     pub under: Option<(i64, String)>,
+    /// hidden by the user (id and path), with everything below
+    pub excluded: Vec<(i64, String)>,
     pub min_bytes: u64,
     pub limit: usize,
 }
@@ -169,6 +172,7 @@ fn in_ram(c: &Connection, names: &NameIndex, re: &Regex, p: &Params) -> rusqlite
         },
         min_bytes: p.min_bytes,
         under: p.under.as_ref().map(|u| u.0),
+        excluded: p.excluded.iter().map(|x| x.0).collect(),
     };
     let ids = names.search(re, &filter, p.limit + 1);
     // read them in the order of the file, neighbours are often in the same page
@@ -186,12 +190,33 @@ fn in_ram(c: &Connection, names: &NameIndex, re: &Regex, p: &Params) -> rusqlite
     Ok(items.into_iter().map(|x| x.1).collect())
 }
 
+/// The paths below a folder are from "folder\" up to the character right after the separator.
+fn range_below(folder: &str) -> (String, String) {
+    let sep = rustreesize::util::sep_of(folder);
+    let base = folder.trim_end_matches(sep);
+    (format!("{base}{sep}"), format!("{base}{}", char::from(sep as u8 + 1)))
+}
+
 fn in_db(c: &Connection, re: Regex, p: &Params) -> rusqlite::Result<Vec<(Node, Option<String>)>> {
     c.create_scalar_function("matches", 1, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, move |x| {
         Ok(re.is_match(x.get_raw(0).as_str()?))
     })?;
+    let mut excluded: HashSet<i64> = p.excluded.iter().map(|x| x.0).collect();
+    for (_, path) in &p.excluded {
+        let (from, to) = range_below(path);
+        let mut st = c.prepare_cached("SELECT id FROM entries WHERE path >= ?1 AND path < ?2")?;
+        let ids = st.query_map([from, to], |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
+        excluded.extend(ids);
+    }
+    let any = !excluded.is_empty();
+    c.create_scalar_function("excluded", 2, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, move |x| {
+        Ok(excluded.contains(&x.get(0)?) || x.get::<Option<i64>>(1)?.is_some_and(|p| excluded.contains(&p)))
+    })?;
     let mut args: Vec<Value> = Vec::new();
     let mut sql = format!("{SELECT} WHERE matches(e.name)");
+    if any {
+        sql += " AND NOT excluded(e.id, e.parent)";
+    }
     match p.kind {
         Kind::Files => sql += " AND e.is_dir = 0",
         Kind::Dirs => sql += " AND e.is_dir = 1",
@@ -202,11 +227,10 @@ fn in_db(c: &Connection, re: Regex, p: &Params) -> rusqlite::Result<Vec<(Node, O
         sql += &format!(" AND e.alloc >= ?{}", args.len());
     }
     if let Some((_, u)) = &p.under {
-        let sep = rustreesize::util::sep_of(u);
-        let base = u.trim_end_matches(sep).to_string();
+        let (from, to) = range_below(u);
         args.push(Value::Text(u.clone()));
-        args.push(Value::Text(format!("{base}{sep}")));
-        args.push(Value::Text(format!("{base}{}", char::from(sep as u8 + 1))));
+        args.push(Value::Text(from));
+        args.push(Value::Text(to));
         let k = args.len();
         sql += &format!(
             " AND e.parent IN (SELECT id FROM entries WHERE path = ?{} OR (path >= ?{} AND path < ?{}))",
@@ -267,7 +291,7 @@ mod tests {
     }
 
     fn all(text: &str) -> Params {
-        Params { text: text.into(), regex: false, kind: Kind::All, under: None, min_bytes: 0, limit: 100 }
+        Params { text: text.into(), regex: false, kind: Kind::All, under: None, excluded: vec![], min_bytes: 0, limit: 100 }
     }
 
     /// Searches all ways (names in RAM or not, compressed or not), which have to agree, and returns the names
@@ -326,6 +350,8 @@ mod tests {
             ["IMG_0001.JPG", "IMG_0002.jpeg", "my IMG_0003.jpg", "2024", "a.b", "axb"],
             "without the folder itself and the one with a similar name"
         );
+        let excluded = vec![(2, "C:\\Photos of Anna".to_string()), (8, "C:\\Photos\\2024".into()), (3, "C:\\Photos\\IMG_0001.JPG".into())];
+        assert_eq!(find(&db, Params { excluded, ..all("*") }), ["C:\\", "Photos", "IMG_0002.jpeg", "my IMG_0003.jpg"]);
         assert_eq!(find(&db, Params { limit: 2, ..all("img") }), ["IMG_0001.JPG", "IMG_0002.jpeg"]);
     }
 

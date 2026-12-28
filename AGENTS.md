@@ -41,7 +41,9 @@ For each image `gui/tests/snapshots/<name>.png` a run writes:
 
 | Tests | Scene | Images |
 |---|---|---|
-| `tiles_*`, `sunburst_*` | charts of a small synthetic drive, zooming by click | `tiles/`, `sunburst/` |
+| `tiles_*`, `sunburst_*` | charts of a small synthetic drive, zooming by click, tiles without names and colored by file type | `tiles/`, `sunburst/` |
+| `types_*`, `tile_options` | file types from the database, their panel (resize, dock), the line above the tiles | `types/` |
+| `exclude_*` | hiding entries: all views, totals, types and search have to agree; context menu and bar | `exclude/` |
 | `hardlink_is_shown_once` | treemap layout only, no rendering | – |
 | `all_symbols_are_in_the_fonts` | characters in `gui/src` that egui would show as an empty box | – |
 | `dialog_*` | "New snapshot": drives, sorting, single folder, browse, drop, options, scan method (Windows), busy, no drives | `newsnap/` |

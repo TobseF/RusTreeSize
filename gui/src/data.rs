@@ -1,9 +1,10 @@
 //! Read access to a rustreesize snapshot with cache (children are loaded on demand).
 
 use crate::names::{Foreground, Names};
+use crate::typeindex::Types;
 use rusqlite::{Connection, OptionalExtension};
 use rustreesize::archive::{self, Db};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -62,6 +63,27 @@ impl Children {
     }
 }
 
+/// A file or folder the user has hidden in the program (not the "hidden" attribute)
+#[derive(Clone, Debug)]
+pub struct Excluded {
+    pub id: i64,
+    pub name: String,
+    pub path: String,
+    /// space that is missing in the totals
+    pub alloc: u64,
+    /// path of the parent folder; only folders can be found by their path
+    parent: String,
+}
+
+/// What excluded entries take away from the totals of a folder above them
+#[derive(Default)]
+struct Minus {
+    alloc: u64,
+    size: u64,
+    files: u64,
+    dirs: u64,
+}
+
 pub struct Snapshot {
     conn: Connection,
     /// opened database, for further connections
@@ -73,6 +95,10 @@ pub struct Snapshot {
     kids: HashMap<i64, Rc<Children>>,
     /// for a fast search
     pub names: Names,
+    /// file types of every folder
+    pub types: Types,
+    excluded: Vec<Excluded>,
+    minus: HashMap<i64, Minus>,
 }
 
 const COLS: &str = "id, parent, name, is_dir, alloc, size, files, dirs, mtime, newest, path, links, dup, attrs";
@@ -111,7 +137,7 @@ impl Snapshot {
                 meta = rows.flatten().collect();
             }
         }
-        Ok(Snapshot { conn, db, source: source.to_path_buf(), meta, nodes: HashMap::new(), kids: HashMap::new(), names: Names::Off })
+        Ok(Snapshot { conn, db, source: source.to_path_buf(), meta, nodes: HashMap::new(), kids: HashMap::new(), names: Names::Off, types: Types::Off, excluded: Vec::new(), minus: HashMap::new() })
     }
 
     /// Drop all caches after changes to the database (rescan, delete)
@@ -119,16 +145,125 @@ impl Snapshot {
         self.nodes.clear();
         self.kids.clear();
         self.names = Names::Off;
+        self.types = Types::Off;
         if let Ok(mut st) = self.conn.prepare("SELECT key, value FROM meta ORDER BY rowid") {
             if let Ok(rows) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                 self.meta = rows.flatten().collect();
             }
         }
+        // a rescan gives the entries new ids
+        let old = std::mem::take(&mut self.excluded);
+        self.exclude_again(&old);
+    }
+
+    // ---------- Hiding entries ----------
+    // Done here, so that every view gets the same entries and totals.
+
+    pub fn excluded(&self) -> &[Excluded] {
+        &self.excluded
+    }
+
+    /// Hides an entry with everything below it
+    pub fn exclude(&mut self, id: i64) {
+        if self.is_excluded(id) {
+            return;
+        }
+        let Some(n) = self.raw_node(id) else { return };
+        let Some(p) = n.parent else { return };
+        let (parent, path) = (self.full_path(p), self.full_path(id));
+        let mut list = std::mem::take(&mut self.excluded);
+        // what is below it is hidden with it now
+        list.retain(|x| !self.ancestors(x.id).contains(&id));
+        list.push(Excluded { id, name: n.name, path, alloc: if n.dup { 0 } else { n.alloc }, parent });
+        self.set_excluded(list);
+    }
+
+    /// Shows an entry again (index in `excluded`)
+    pub fn include(&mut self, i: usize) {
+        let mut list = std::mem::take(&mut self.excluded);
+        list.remove(i);
+        self.set_excluded(list);
+    }
+
+    pub fn include_all(&mut self) {
+        self.set_excluded(Vec::new());
+    }
+
+    /// Hides the same paths as in another state of the snapshot, as far as they still exist
+    pub fn exclude_again(&mut self, old: &[Excluded]) {
+        let mut list = Vec::new();
+        for x in old {
+            let Some(parent) = self.find_path(&x.parent) else { continue };
+            let id = self.conn.query_row("SELECT id FROM entries WHERE parent=?1 AND name=?2", rusqlite::params![parent, x.name], |r| r.get(0));
+            let Some(n) = id.ok().and_then(|id| self.raw_node(id)) else { continue };
+            list.push(Excluded { id: n.id, alloc: if n.dup { 0 } else { n.alloc }, ..x.clone() });
+        }
+        self.set_excluded(list);
+    }
+
+    fn set_excluded(&mut self, list: Vec<Excluded>) {
+        self.minus.clear();
+        for x in &list {
+            let Some(n) = self.raw_node(x.id) else { continue };
+            for a in self.ancestors(x.id).into_iter().filter(|a| *a != x.id) {
+                let m = self.minus.entry(a).or_default();
+                if !n.dup {
+                    m.alloc += n.alloc;
+                    m.size += n.size;
+                }
+                m.files += if n.is_dir { n.files } else { 1 };
+                m.dirs += if n.is_dir { n.dirs + 1 } else { 0 };
+            }
+        }
+        self.excluded = list;
+        self.nodes.clear();
+        self.kids.clear();
+        self.exclude_types();
+    }
+
+    fn exclude_types(&mut self) {
+        let Some(index) = self.types.ready().cloned() else { return };
+        let list: Vec<Node> = self.excluded.iter().map(|x| x.id).collect::<Vec<_>>().into_iter().filter_map(|id| self.raw_node(id)).collect();
+        index.exclude(&list);
+    }
+
+    /// Is the entry or a folder above it hidden by the user?
+    pub fn is_excluded(&mut self, id: i64) -> bool {
+        if self.excluded.is_empty() {
+            return false;
+        }
+        let ids: HashSet<i64> = self.excluded.iter().map(|x| x.id).collect();
+        self.ancestors(id).iter().any(|a| ids.contains(a))
+    }
+
+    /// Takes hidden entries out of the totals of a folder
+    pub fn adjust(&self, n: &mut Node) {
+        if let Some(m) = self.minus.get(&n.id) {
+            n.alloc = n.alloc.saturating_sub(m.alloc);
+            n.size = n.size.saturating_sub(m.size);
+            n.files = n.files.saturating_sub(m.files);
+            n.dirs = n.dirs.saturating_sub(m.dirs);
+        }
+    }
+
+    /// Entry as in the database, with everything that is hidden
+    pub fn raw_node(&self, id: i64) -> Option<Node> {
+        let _first = Foreground::begin();
+        self.conn.query_row(&format!("SELECT {COLS} FROM entries WHERE id=?1"), [id], row).optional().ok().flatten()
     }
 
     /// Loads or drops the names for the search, see [`Names::update`]
     pub fn update_names(&mut self, wanted: bool) {
         self.names.update(&self.db, wanted);
+    }
+
+    /// Starts or finishes loading the file types, see [`Types::load`]
+    pub fn load_types(&mut self) {
+        let before = self.types.ready().is_some();
+        self.types.load(&self.db);
+        if !before {
+            self.exclude_types();
+        }
     }
 
     /// Folder ID for a path (exact match, otherwise case insensitive)
@@ -160,13 +295,8 @@ impl Snapshot {
         if let Some(n) = self.nodes.get(&id) {
             return Some(n.clone());
         }
-        let _first = Foreground::begin();
-        let n = self
-            .conn
-            .query_row(&format!("SELECT {COLS} FROM entries WHERE id=?1"), [id], row)
-            .optional()
-            .ok()
-            .flatten()?;
+        let mut n = self.raw_node(id)?;
+        self.adjust(&mut n);
         self.nodes.insert(id, n.clone());
         Some(n)
     }
@@ -186,13 +316,20 @@ impl Snapshot {
                 items = rows.flatten().collect();
             }
         }
-        let total = if items.len() < MAX_CHILDREN {
+        let mut total = if items.len() < MAX_CHILDREN {
             items.len()
         } else {
             self.conn
                 .query_row("SELECT COUNT(*) FROM entries WHERE parent=?1", [id], |r| r.get::<_, i64>(0))
                 .unwrap_or(0) as usize
         };
+        if !self.excluded.is_empty() {
+            let ids: HashSet<i64> = self.excluded.iter().map(|x| x.id).collect();
+            items.retain(|n| !ids.contains(&n.id));
+            total -= ids.iter().filter(|x| self.node(**x).is_some_and(|n| n.parent == Some(id))).count();
+            items.iter_mut().for_each(|n| self.adjust(n));
+            items.sort_by(|a, b| b.alloc.cmp(&a.alloc));
+        }
         let shown: u64 = items.iter().filter(|n| !n.dup).map(|n| n.alloc).sum();
         for n in &items {
             self.nodes.entry(n.id).or_insert_with(|| n.clone());
